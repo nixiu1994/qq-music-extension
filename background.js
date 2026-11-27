@@ -100,6 +100,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .catch(() => sendResponse({ ok: false, message: "这首歌没有播起来。" }));
     return true;
   }
+
+  if (message.type === "FAVORITE_SONG") {
+    favoriteSong(message.song)
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false, message: "收藏没有完成。" }));
+    return true;
+  }
 });
 
 async function findQqMusicTab() {
@@ -904,6 +911,8 @@ function deckState() {
     artist: song.artist || "",
     album: song.album || "",
     cover: song.cover || "",
+    mid: song.mid || "",
+    id: song.id || 0,
     playing: Boolean(deck.playing),
     currentTime,
     duration,
@@ -958,6 +967,208 @@ async function musicu(payload) {
   return response.json();
 }
 
+const ZZC_PART_1 = [23, 14, 6, 36, 16, 40, 7, 19];
+const ZZC_PART_2 = [16, 1, 32, 12, 19, 27, 8, 5];
+const ZZC_SCRAMBLE = [89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121, 179];
+const AG1_REQUEST_KEY = new Uint8Array([189, 48, 95, 16, 208, 255, 116, 182, 239, 84, 218, 184, 53, 181, 225, 207]);
+const AG1_RESPONSE_KEY = new Uint8Array([122, 63, 140, 29, 94, 155, 47, 10, 108, 77, 126, 139, 31, 58, 92, 157, 14, 43, 111, 74, 129]);
+
+function bytesToBase64(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 1) text += String.fromCharCode(bytes[i]);
+  return btoa(text);
+}
+
+async function sha1HexUpper(text) {
+  const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(text));
+  const bytes = new Uint8Array(digest);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 1) out += bytes[i].toString(16).padStart(2, "0");
+  return out.toUpperCase();
+}
+
+async function zzcSign(text) {
+  const hash = await sha1HexUpper(text);
+  const part1 = ZZC_PART_1.map((idx) => hash[idx]).join("");
+  const part2 = ZZC_PART_2.map((idx) => hash[idx]).join("");
+  const scrambled = ZZC_SCRAMBLE.map((value, i) => value ^ parseInt(hash.slice(i * 2, i * 2 + 2), 16));
+  const b64 = bytesToBase64(new Uint8Array(scrambled)).replace(/[\\/+=]/g, "");
+  return ("zzc" + part1 + b64 + part2).toLowerCase();
+}
+
+async function encodeAg1Request(text) {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const key = await crypto.subtle.importKey("raw", AG1_REQUEST_KEY, "AES-GCM", false, ["encrypt"]);
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(text));
+  const packed = new Uint8Array(iv.length + encrypted.byteLength);
+  packed.set(iv);
+  packed.set(new Uint8Array(encrypted), iv.length);
+  return bytesToBase64(packed);
+}
+
+function decodeAg1Response(buffer) {
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] ^= AG1_RESPONSE_KEY[i % AG1_RESPONSE_KEY.length];
+  return new TextDecoder().decode(bytes);
+}
+
+async function musicuSigned(payload) {
+  const login = await readLogin();
+  const key = login.key || "";
+  const token = key ? gtk5381(key) : 5381;
+  const comm = Object.assign({
+    format: "json",
+    ct: 24,
+    cv: 4747474,
+    platform: "yqq.json",
+    needNewCode: 1,
+    uin: login.uin || "0",
+    authst: key,
+    g_tk: token,
+    g_tk_new_20200303: token
+  }, payload && payload.comm);
+  const body = Object.assign({}, payload, { comm });
+  const payloadText = JSON.stringify(body);
+  const sign = await zzcSign(payloadText);
+  const encrypted = await encodeAg1Request(payloadText);
+  const url = "https://u6.y.qq.com/cgi-bin/musics.fcg?_=" + Date.now() + "&encoding=ag-1&sign=" + encodeURIComponent(sign);
+  const response = await fetch(url, {
+    method: "POST",
+    credentials: "include",
+    redirect: "error",
+    headers: {
+      "content-type": "text/plain",
+      referer: "https://y.qq.com/",
+      origin: "https://y.qq.com"
+    },
+    body: encrypted
+  });
+  const text = decodeAg1Response(await response.arrayBuffer());
+  return JSON.parse(text);
+}
+
+function writeBlock(data, key) {
+  if (!data || typeof data !== "object") return null;
+  if (key && data[key]) return data[key];
+  const names = Object.keys(data).filter((name) => name !== "comm" && data[name] && typeof data[name] === "object");
+  return names.length ? data[names[0]] : null;
+}
+
+function favoriteWriteOk(block) {
+  if (!block || typeof block !== "object") return false;
+  if (Number(block.code) === 80092) return true;
+  if (Number(block.code) !== 0) return false;
+  const ret = block.data && block.data.retCode;
+  return ret == null || Number(ret) === 0 || Number(ret) === 80092;
+}
+
+async function resolveSongIdentity(raw) {
+  let song = incomingSong(raw);
+  if (!song) {
+    const name = String(raw && (raw.name || raw.title) || "").trim();
+    const artist = String(raw && raw.artist || "").trim();
+    if (!name) return null;
+    const query = artist ? name + " " + artist : name;
+    try {
+      const found = await searchSongs(query);
+      const match = found.songs && found.songs[0];
+      if (!match) return null;
+      song = match;
+    } catch (err) {
+      return null;
+    }
+  }
+  if (song.id) {
+    return { mid: song.mid, songId: song.id, songType: Number(song.songType) || 0, name: song.name };
+  }
+  try {
+    const data = await musicu({
+      req_0: {
+        module: "music.trackInfo.UniformRuleCtrl",
+        method: "CgiGetTrackInfo",
+        param: {
+          types: [0],
+          modify_stamp: [0],
+          mids: [song.mid],
+          ctx: 0,
+          client: 1
+        }
+      }
+    });
+    const block = writeBlock(data, "req_0");
+    const tracks = block && block.data && block.data.tracks;
+    const track = Array.isArray(tracks) ? tracks[0] : null;
+    const songId = Number(track && (track.id || track.songid)) || 0;
+    if (!songId) return null;
+    return {
+      mid: song.mid,
+      songId,
+      songType: Number(track.type != null ? track.type : 0) || 0,
+      name: song.name
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
+async function addToLiked(songId, songType) {
+  const param = {
+    dirId: 201,
+    v_songInfo: [{ songId: Number(songId), songType: Number(songType) || 0 }]
+  };
+  const payload = {
+    req_0: {
+      module: "music.musicasset.PlaylistDetailWrite",
+      method: "AddSonglist",
+      param
+    }
+  };
+  let data = null;
+  try {
+    data = await musicu(payload);
+  } catch (err) {
+    data = null;
+  }
+  let block = writeBlock(data, "req_0");
+  if (favoriteWriteOk(block)) return { ok: true, via: "plain" };
+  try {
+    data = await musicuSigned(payload);
+  } catch (err) {
+    return { ok: false, block };
+  }
+  block = writeBlock(data, "req_0");
+  if (favoriteWriteOk(block)) return { ok: true, via: "signed" };
+  return { ok: false, block };
+}
+
+async function favoriteSong(raw) {
+  const login = await readLogin();
+  if (!login.loggedIn) {
+    return { ok: false, reason: "guest", message: "请先扫码登录后再收藏。" };
+  }
+  let source = raw;
+  if ((!raw || !raw.mid) && deck && deck.songs && deck.songs[deck.index]) {
+    source = Object.assign({}, deck.songs[deck.index], raw || {});
+  }
+  const identity = await resolveSongIdentity(source);
+  if (!identity) return { ok: false, message: "找不到这首歌，无法收藏。" };
+  let result;
+  try {
+    result = await addToLiked(identity.songId, identity.songType);
+  } catch (err) {
+    return { ok: false, message: "收藏没有完成。" };
+  }
+  if (!result.ok) {
+    const code = result.block && Number(result.block.code);
+    if (code === 1000 || code === 301) {
+      return { ok: false, reason: "guest", message: "登录态失效，请重新扫码后再收藏。" };
+    }
+    return { ok: false, message: "收藏没有完成。" };
+  }
+  return { ok: true, message: "已收藏「" + (identity.name || "这首歌") + "」。" };
+}
+
 function songFrom(item) {
   if (!item || typeof item !== "object") return null;
   const mid = item.mid || item.songmid || "";
@@ -967,9 +1178,13 @@ function songFrom(item) {
   const artist = singers.map((singer) => singer && singer.name).filter(Boolean).join(" / ");
   const album = (item.album && (item.album.name || item.album.title)) || item.albumname || "";
   const albumMid = (item.album && (item.album.mid || item.album.pmid)) || item.albummid || "";
+  const id = Number(item.id || item.songid || item.songId) || 0;
+  const songType = Number(item.type != null ? item.type : item.songtype != null ? item.songtype : 0) || 0;
   return {
     mid: String(mid),
     media: String(media),
+    id,
+    songType,
     name: String(item.name || item.title || item.songname || "未知歌曲"),
     artist,
     album: String(album || ""),
@@ -1071,6 +1286,8 @@ function incomingSong(raw) {
   return {
     mid,
     media: String(raw.media || mid).replace(/[^A-Za-z0-9]/g, "").slice(0, 32) || mid,
+    id: Number(raw.id) || 0,
+    songType: Number(raw.songType) || 0,
     name: String(raw.name || "未知歌曲").slice(0, 200),
     artist: String(raw.artist || "").slice(0, 200),
     album: String(raw.album || "").slice(0, 200),

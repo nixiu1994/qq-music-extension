@@ -17,6 +17,8 @@ let statusTimer = 0;
 let seeking = false;
 let seekRatio = 0;
 let knownDuration = 0;
+let currentSong = null;
+let favoriteBusy = false;
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -47,6 +49,16 @@ function render(state) {
   const albumEl = document.getElementById("album");
   albumEl.textContent = state.album || "";
   albumEl.hidden = !state.album;
+  if (state.mid || state.title) {
+    currentSong = {
+      mid: state.mid || "",
+      id: state.id || 0,
+      name: state.title || "",
+      artist: state.artist || "",
+      album: state.album || "",
+      cover: state.cover || ""
+    };
+  }
 
   knownDuration = Number(state.duration) || 0;
   if (!seeking) {
@@ -173,22 +185,62 @@ async function sendCommand(command) {
   }
 }
 
+function appendSongRow(host, song, playableClass) {
+  const li = document.createElement("li");
+  li.className = "song-row";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = playableClass || "result";
+  const title = document.createElement("strong");
+  title.textContent = song.name || "未知歌曲";
+  const artist = document.createElement("span");
+  artist.textContent = song.artist || "未知歌手";
+  button.append(title, artist);
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    playResult(song);
+  });
+  const fav = document.createElement("button");
+  fav.type = "button";
+  fav.className = "fav-mini";
+  fav.textContent = "收藏";
+  fav.setAttribute("aria-label", "收藏「" + (song.name || "这首歌") + "」");
+  fav.addEventListener("click", (event) => {
+    event.stopPropagation();
+    favoriteSong(song);
+  });
+  li.append(button, fav);
+  host.append(li);
+}
+
 function renderResults() {
   resultsEl.replaceChildren();
-  searchResults.forEach((song) => {
-    const li = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "result";
-    const title = document.createElement("strong");
-    title.textContent = song.name || "未知歌曲";
-    const artist = document.createElement("span");
-    artist.textContent = song.artist || "未知歌手";
-    button.append(title, artist);
-    button.addEventListener("click", () => playResult(song));
-    li.append(button);
-    resultsEl.append(li);
-  });
+  searchResults.forEach((song) => appendSongRow(resultsEl, song, "result"));
+}
+
+async function favoriteSong(song) {
+  if (favoriteBusy) return;
+  const target = song || currentSong;
+  if (!target || (!target.mid && !target.name)) {
+    showStatus("还没有可收藏的歌曲。");
+    return;
+  }
+  favoriteBusy = true;
+  showStatus("正在收藏…");
+  let response;
+  try {
+    response = await chrome.runtime.sendMessage({ type: "FAVORITE_SONG", song: target });
+  } catch (err) {
+    showStatus("收藏没有完成。");
+    favoriteBusy = false;
+    return;
+  }
+  favoriteBusy = false;
+  if (response && response.ok) {
+    showStatus(response.message || "已收藏。", true);
+    return;
+  }
+  showStatus((response && response.message) || "收藏没有完成。");
 }
 
 async function runSearch(event) {
@@ -302,23 +354,7 @@ function renderPlaylistSongs(host, songs) {
   }
   const list = document.createElement("ul");
   list.className = "pl-songs";
-  songs.forEach((song) => {
-    const songLi = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "result pl-song";
-    const title = document.createElement("strong");
-    title.textContent = song.name || "未知歌曲";
-    const artist = document.createElement("span");
-    artist.textContent = song.artist || "未知歌手";
-    button.append(title, artist);
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      playResult(song);
-    });
-    songLi.append(button);
-    list.append(songLi);
-  });
+  songs.forEach((song) => appendSongRow(list, song, "result pl-song"));
   host.append(list);
 }
 
@@ -574,6 +610,7 @@ document.getElementById("prev").addEventListener("click", () => sendCommand("pre
 document.getElementById("next").addEventListener("click", () => sendCommand("next-track"));
 document.getElementById("toggle").addEventListener("click", () => sendCommand("play-pause"));
 document.getElementById("mode").addEventListener("click", () => sendCommand("cycle-mode"));
+document.getElementById("favorite").addEventListener("click", () => favoriteSong(currentSong));
 document.getElementById("search-form").addEventListener("submit", runSearch);
 
 coverEl.addEventListener("error", () => {
