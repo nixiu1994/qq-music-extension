@@ -53,6 +53,28 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     });
     return true;
   }
+  if (message.command === "seek") {
+    const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+    const requested = Number(message.seconds);
+    if (!duration || !Number.isFinite(requested)) {
+      sendResponse({ ok: false });
+      return;
+    }
+    const limit = duration > 0.3 ? duration - 0.05 : duration;
+    try {
+      audio.currentTime = Math.max(0, Math.min(limit, requested));
+    } catch (err) {
+      sendResponse({ ok: false });
+      return;
+    }
+    const finish = () => sendResponse(Object.assign({ ok: true }, snapshot()));
+    if (!audio.paused) {
+      finish();
+      return;
+    }
+    audio.play().then(finish).catch(() => finish());
+    return true;
+  }
   if (message.command === "loop") {
     audio.loop = Boolean(message.on);
     sendResponse({ ok: true });

@@ -22,7 +22,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === "POPUP_COMMAND") {
-    forwardCommand(message.command)
+    forwardCommand(message.command, message.seconds)
       .then(sendResponse)
       .catch(() => sendResponse({ ok: false, reason: "error" }));
     return true;
@@ -100,16 +100,18 @@ async function findQqMusicTab() {
   return pool[0];
 }
 
-async function forwardCommand(command) {
+async function forwardCommand(command, seconds) {
   await deckReady;
   if (command === "cycle-mode") return cyclePlayMode();
+  if (command === "seek" && deck && deck.songs.length) return seekDeck(seconds);
   if (deck && deck.songs.length) return controlDeck(command);
   const tab = await findQqMusicTab();
   if (!tab) return { ok: false, reason: "no-tab" };
   try {
     const response = await chrome.tabs.sendMessage(tab.id, {
       type: "COMMAND",
-      command
+      command,
+      seconds
     });
     return Object.assign({ ok: true, tabId: tab.id }, response || {});
   } catch (err) {
@@ -1191,6 +1193,32 @@ function onOffscreenEvent(message) {
   }
   deck.playing = message.paused === false;
   notifyPlayback();
+}
+
+async function seekDeck(seconds) {
+  if (!deck || !deck.songs.length) return { ok: false, reason: "empty" };
+  const song = deck.songs[deck.index];
+  const known = deck.duration || (song && song.duration) || 0;
+  const requested = Number(seconds);
+  if (!Number.isFinite(requested) || known <= 0) {
+    return { ok: false, reason: "no-control", message: "还没有可跳转的进度。", state: deckState() };
+  }
+  const target = Math.max(0, Math.min(known, requested));
+  let response = null;
+  try {
+    response = await tellOffscreen({ command: "seek", seconds: target });
+  } catch (err) {
+    response = null;
+  }
+  if (!response || !response.ok) {
+    return { ok: false, message: "进度没有跳过去。", state: deckState() };
+  }
+  deck.currentTime = typeof response.currentTime === "number" ? response.currentTime : target;
+  if (response.duration > 0) deck.duration = response.duration;
+  deck.playing = response.paused === false;
+  persistDeck();
+  notifyPlayback();
+  return { ok: true, state: deckState() };
 }
 
 async function controlDeck(command) {

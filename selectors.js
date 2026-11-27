@@ -16,6 +16,7 @@
     artistFallback: ".song_info__singer .playlist__author, .song_info__singer a",
     album: ".song_info__album a",
     time: ".player_music__time",
+    progressBar: ".player_music .player_progress",
     cover: "img.song_info__pic, .song_info__pic img, .song_info__cover img",
     coverBackground: ".bg_player",
     queueList: ".mod_player .songlist__list",

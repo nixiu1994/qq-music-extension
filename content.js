@@ -355,7 +355,62 @@
     return false;
   }
 
-  function handleCommand(command) {
+  function resumeAudio(audio) {
+    if (!audio || !audio.paused) return;
+    const pending = audio.play();
+    if (pending && typeof pending.catch === "function") pending.catch(() => {});
+  }
+
+  function seekByClick(seconds, knownDuration) {
+    const bar = q(sel.progressBar);
+    if (!bar || !bar.offsetWidth || !(knownDuration > 0)) return false;
+    const ratio = Math.max(0, Math.min(1, seconds / knownDuration));
+    let left = bar.offsetLeft;
+    let parent = bar.offsetParent;
+    while (parent) {
+      left += parent.offsetLeft;
+      parent = parent.offsetParent;
+    }
+    const rect = bar.getBoundingClientRect();
+    const event = new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: left + bar.offsetWidth * ratio,
+      clientY: rect.top + rect.height / 2
+    });
+    bar.dispatchEvent(event);
+    return true;
+  }
+
+  function seekTo(seconds) {
+    const requested = Number(seconds);
+    if (!Number.isFinite(requested) || requested < 0) return false;
+    const audio = findAudio();
+    const audioDuration = audio && Number.isFinite(audio.duration) ? audio.duration : 0;
+    if (audio && audioDuration > 0) {
+      const limit = audioDuration > 0.3 ? audioDuration - 0.05 : audioDuration;
+      try {
+        audio.currentTime = Math.max(0, Math.min(limit, requested));
+        resumeAudio(audio);
+        return true;
+      } catch (err) {
+        /* 写不进去时，改点页面上的进度条。 */
+      }
+    }
+    const pageDuration = readProgress().duration || audioDuration;
+    const clicked = seekByClick(requested, pageDuration);
+    if (clicked) resumeAudio(findAudio() || audio);
+    return clicked;
+  }
+
+  function handleCommand(command, seconds) {
+    if (command === "seek") {
+      const done = seekTo(seconds);
+      try { readAndPublish(); } catch (err) { /* 跳转后的状态读不到时，下一次轮询再同步。 */ }
+      if (!done) return { ok: false, reason: "no-control", message: "这个页面上还不能跳转进度。" };
+      return { ok: true, state: readState() };
+    }
     let done = false;
     if (command === "prev-track") done = clickControl(sel.prevButton);
     else if (command === "next-track") done = clickControl(sel.nextButton);
@@ -396,7 +451,7 @@
     if (!message || typeof message.type !== "string") return;
     try {
       if (message.type === "COMMAND") {
-        sendResponse(handleCommand(message.command));
+        sendResponse(handleCommand(message.command, message.seconds));
         return;
       }
       if (message.type === "GET_STATE") {

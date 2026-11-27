@@ -12,6 +12,9 @@ let targetTabId = null;
 let usingLocal = false;
 let historyItems = [];
 let statusTimer = 0;
+let seeking = false;
+let seekRatio = 0;
+let knownDuration = 0;
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -43,10 +46,12 @@ function render(state) {
   albumEl.textContent = state.album || "";
   albumEl.hidden = !state.album;
 
-  const progress = Math.max(0, Math.min(1, Number(state.progress) || 0));
-  document.getElementById("bar").style.width = (progress * 100).toFixed(1) + "%";
-  document.getElementById("current").textContent = formatTime(Number(state.currentTime));
-  document.getElementById("duration").textContent = formatTime(Number(state.duration));
+  knownDuration = Number(state.duration) || 0;
+  if (!seeking) {
+    const progress = Math.max(0, Math.min(1, Number(state.progress) || 0));
+    paintProgress(progress, Number(state.currentTime) || 0);
+  }
+  document.getElementById("duration").textContent = formatTime(knownDuration);
 
   const playing = Boolean(state.playing);
   const toggle = document.getElementById("toggle");
@@ -62,6 +67,36 @@ function render(state) {
     coverEl.hidden = true;
     coverEl.removeAttribute("src");
     document.getElementById("cover-fallback").hidden = false;
+  }
+}
+
+function paintProgress(ratio, seconds) {
+  const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+  document.getElementById("bar").style.width = (clamped * 100).toFixed(1) + "%";
+  document.getElementById("current").textContent = formatTime(Number(seconds) || 0);
+  const seek = document.getElementById("seek");
+  seek.setAttribute("aria-valuenow", String(Math.round(clamped * 100)));
+  seek.setAttribute("aria-valuetext", formatTime(Number(seconds) || 0));
+}
+
+function ratioFromPointer(event) {
+  const rect = document.getElementById("seek").getBoundingClientRect();
+  if (!rect.width) return 0;
+  return Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+}
+
+async function commitSeek(seconds) {
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "POPUP_COMMAND",
+      command: "seek",
+      seconds
+    });
+    if (response && response.state) render(response.state);
+    if (!response || response.ok) return;
+    showStatus(response.message || "进度没有跳过去。");
+  } catch (err) {
+    showStatus("进度没有跳过去。");
   }
 }
 
@@ -398,6 +433,43 @@ document.getElementById("open-music").addEventListener("click", () => {
 document.getElementById("open-player").addEventListener("click", () => {
   chrome.tabs.create({ url: PLAYER_URL });
 });
+
+const seekEl = document.getElementById("seek");
+
+function previewSeek(event) {
+  if (!knownDuration) return;
+  seekRatio = ratioFromPointer(event);
+  paintProgress(seekRatio, seekRatio * knownDuration);
+}
+
+seekEl.addEventListener("pointerdown", (event) => {
+  if (!knownDuration || event.button !== 0) {
+    if (!knownDuration) showStatus("还没有可跳转的进度。");
+    return;
+  }
+  seeking = true;
+  seekEl.classList.add("is-seeking");
+  try { seekEl.setPointerCapture(event.pointerId); } catch (err) { /* 捕获失败时仍按指针移动预览。 */ }
+  previewSeek(event);
+  event.preventDefault();
+});
+
+seekEl.addEventListener("pointermove", (event) => {
+  if (!seeking) return;
+  previewSeek(event);
+});
+
+function finishSeek(event) {
+  if (!seeking) return;
+  seeking = false;
+  seekEl.classList.remove("is-seeking");
+  if (knownDuration) previewSeek(event);
+  const seconds = seekRatio * knownDuration;
+  commitSeek(seconds);
+}
+
+seekEl.addEventListener("pointerup", finishSeek);
+seekEl.addEventListener("pointercancel", finishSeek);
 
 document.getElementById("prev").addEventListener("click", () => sendCommand("prev-track"));
 document.getElementById("next").addEventListener("click", () => sendCommand("next-track"));
