@@ -19,8 +19,8 @@
 
   <main>
     <section id="empty" class="empty" hidden>
-      <p id="empty-text">还没有打开 QQ 音乐。</p>
-      <button id="open-music" type="button">打开 QQ 音乐</button>
+      <p id="empty-text">选择下面的歌单，就会在这里播放。</p>
+      <button id="open-music" type="button" hidden>打开 QQ 音乐</button>
       <button id="open-player" type="button" class="ghost" hidden>打开播放器</button>
     </section>
 
@@ -45,27 +45,43 @@
       </div>
       <div class="controls">
         <button id="prev" type="button" aria-label="上一首">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zM19.5 6.8v10.4L9.5 12z"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zm12.2.8v10.4L8.2 12z"/></svg>
         </button>
         <button id="toggle" type="button" class="main" aria-label="播放">
-          <svg id="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
-          <svg id="icon-pause" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+          <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5v11l9-5.5z"/></svg>
+          <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.2v14H7zm6.8 0H17v14h-3.2z"/></svg>
         </button>
         <button id="next" type="button" aria-label="下一首">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6h2v12h-2zM4.5 6.8L14.5 12 4.5 17.2z"/></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6h2v12h-2zM5.8 6.8L15.8 12 5.8 17.2z"/></svg>
         </button>
+      </div>
+      <div class="mode-row">
+        <button id="mode" type="button" data-mode="order">顺序播放</button>
       </div>
     </section>
 
     <p id="status" class="status" role="status"></p>
 
-    <section class="block">
-      <h2>导出列表</h2>
-      <p class="hint">导出当前播放队列；队列为空时改为导出页面上的歌单。</p>
-      <div class="row">
-        <button type="button" data-format="json">JSON</button>
-        <button type="button" data-format="csv">CSV</button>
-        <button type="button" data-format="txt">纯文本</button>
+    <section class="block" id="library">
+      <div class="block-head">
+        <h2>我的歌单</h2>
+        <button id="logout" type="button" class="text" hidden>退出</button>
+      </div>
+      <div id="login-guest">
+        <p class="hint">二维码显示在这里。用手机 QQ 或微信扫码，确认后会直接回到歌单。</p>
+        <div class="row">
+          <button id="login-qq" type="button">QQ 扫码</button>
+          <button id="login-wx" type="button" class="ghost">微信扫码</button>
+        </div>
+      </div>
+      <div id="login-qr" class="qr-box" hidden>
+        <p id="qr-text" class="hint">请用手机扫码</p>
+        <img id="qr-image" alt="登录二维码" width="168" height="168">
+        <button id="qr-cancel" type="button" class="ghost">取消</button>
+      </div>
+      <div id="login-user" hidden>
+        <p id="login-meta" class="hint"></p>
+        <ul id="playlists"></ul>
       </div>
     </section>
 

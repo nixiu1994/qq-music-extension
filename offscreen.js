@@ -1,0 +1,77 @@
+/* 不显示的后台页：弹窗关闭后继续播歌，扫码时也继续查询结果。 */
+const audio = new Audio();
+let activeToken = 0;
+
+function snapshot() {
+  const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+  return {
+    token: activeToken,
+    src: audio.currentSrc || "",
+    currentTime: audio.currentTime || 0,
+    duration,
+    paused: audio.paused,
+    ended: audio.ended
+  };
+}
+
+function publish(extra) {
+  const pending = chrome.runtime.sendMessage(Object.assign({ type: "OFFSCREEN_EVENT" }, snapshot(), extra || {}));
+  if (pending && typeof pending.catch === "function") pending.catch(() => {});
+}
+
+let lastPush = 0;
+audio.addEventListener("timeupdate", () => {
+  const now = Date.now();
+  if (now - lastPush < 500) return;
+  lastPush = now;
+  publish();
+});
+audio.addEventListener("play", () => publish());
+audio.addEventListener("pause", () => publish());
+audio.addEventListener("ended", () => publish({ ended: true }));
+audio.addEventListener("error", () => publish({ error: true }));
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || message.type !== "OFFSCREEN_CMD") return;
+  if (message.command === "play") {
+    activeToken = message.token || 0;
+    audio.loop = Boolean(message.loop);
+    audio.src = message.url || "";
+    audio.play().then(() => sendResponse({ ok: true })).catch((err) => {
+      sendResponse({ ok: false, message: err && err.message ? err.message : "播放没有开始。" });
+    });
+    return true;
+  }
+  if (message.command === "pause") {
+    audio.pause();
+    sendResponse(Object.assign({ ok: true }, snapshot()));
+    return;
+  }
+  if (message.command === "resume") {
+    audio.play().then(() => sendResponse(Object.assign({ ok: true }, snapshot()))).catch((err) => {
+      sendResponse({ ok: false, message: err && err.message ? err.message : "播放没有开始。" });
+    });
+    return true;
+  }
+  if (message.command === "loop") {
+    audio.loop = Boolean(message.on);
+    sendResponse({ ok: true });
+    return;
+  }
+  if (message.command === "stop") {
+    activeToken = 0;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    sendResponse({ ok: true });
+    return;
+  }
+  if (message.command === "state") {
+    sendResponse(Object.assign({ ok: true }, snapshot()));
+  }
+});
+
+setInterval(() => {
+  const pending = chrome.runtime.sendMessage({ type: "QR_TICK" });
+  if (pending && typeof pending.catch === "function") pending.catch(() => {});
+}, 2000);

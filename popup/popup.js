@@ -9,6 +9,7 @@ const historyEl = document.getElementById("history");
 const coverEl = document.getElementById("cover");
 
 let targetTabId = null;
+let usingLocal = false;
 let historyItems = [];
 let statusTimer = 0;
 
@@ -48,9 +49,10 @@ function render(state) {
   document.getElementById("duration").textContent = formatTime(Number(state.duration));
 
   const playing = Boolean(state.playing);
-  document.getElementById("icon-play").hidden = playing;
-  document.getElementById("icon-pause").hidden = !playing;
-  document.getElementById("toggle").setAttribute("aria-label", playing ? "暂停" : "播放");
+  const toggle = document.getElementById("toggle");
+  toggle.classList.toggle("is-playing", playing);
+  toggle.setAttribute("aria-label", playing ? "暂停" : "播放");
+  applyMode(state.mode);
 
   if (state.cover) {
     coverEl.hidden = false;
@@ -61,6 +63,15 @@ function render(state) {
     coverEl.removeAttribute("src");
     document.getElementById("cover-fallback").hidden = false;
   }
+}
+
+function applyMode(mode) {
+  const button = document.getElementById("mode");
+  const labels = { order: "顺序播放", shuffle: "随机播放", single: "单曲循环" };
+  const next = labels[mode] ? mode : "order";
+  button.dataset.mode = next;
+  button.textContent = labels[next];
+  button.setAttribute("aria-label", labels[next]);
 }
 
 function showEmpty(text, showPlayerButton) {
@@ -80,16 +91,23 @@ async function refresh() {
   }
 
   targetTabId = response && response.tab ? response.tab.id : null;
-  if (!response || !response.tab) {
-    showEmpty("还没有打开 QQ 音乐。打开后即可在这里控制播放。", false);
+  usingLocal = Boolean(response && response.state && response.state.local);
+  if (usingLocal) {
+    render(response.state);
     return;
   }
+  if (!response || !response.tab) {
+    showEmpty("选择下面的歌单，就会在这里播放。", false);
+    document.getElementById("open-music").hidden = true;
+    return;
+  }
+  document.getElementById("open-music").hidden = false;
   if (response.reason === "unreachable") {
     showEmpty(response.message || "已打开 QQ 音乐，请刷新该标签页后再试。", false);
     return;
   }
   if (!response.state || !response.state.hasPlayer) {
-    showEmpty("当前标签页不在播放器里。可以打开播放器进行控制，或在歌单页直接导出曲目。", true);
+    showEmpty("当前标签页不在播放器里。打开播放器后即可在这里控制。", true);
     return;
   }
   render(response.state);
@@ -99,11 +117,13 @@ async function sendCommand(command) {
   try {
     const response = await chrome.runtime.sendMessage({ type: "POPUP_COMMAND", command });
     if (!response || response.ok) {
+      if (response && response.state) render(response.state);
+      if (command === "cycle-mode" && response && response.message) showStatus("已切换为" + response.message + "。", true);
       setTimeout(refresh, 400);
       return;
     }
     if (response.reason === "no-tab") {
-      showEmpty("还没有打开 QQ 音乐。打开后即可在这里控制播放。", false);
+      showEmpty("选择下面的歌单，就会在这里播放。", false);
       return;
     }
     if (response.reason === "no-control") {
@@ -165,76 +185,211 @@ async function loadSettings() {
   }
 }
 
-function csvCell(value) {
-  let text = value == null ? "" : String(value);
-  if (/^[=+\-@]/.test(text)) text = "'" + text;
-  if (/[",\n\r]/.test(text)) return '"' + text.replace(/"/g, '""') + '"';
-  return text;
+const guestEl = document.getElementById("login-guest");
+const userEl = document.getElementById("login-user");
+const qrEl = document.getElementById("login-qr");
+const playlistsEl = document.getElementById("playlists");
+const logoutEl = document.getElementById("logout");
+let qrTimer = 0;
+let loginBusy = false;
+const guestHint = "二维码显示在这里。用手机 QQ 或微信扫码，确认后会直接回到歌单。";
+
+function hideQr() {
+  qrEl.hidden = true;
+  if (qrTimer) {
+    clearInterval(qrTimer);
+    qrTimer = 0;
+  }
 }
 
-function download(filename, mime, text) {
-  const blob = new Blob([text], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+function showGuest() {
+  hideQr();
+  guestEl.hidden = false;
+  userEl.hidden = true;
+  logoutEl.hidden = true;
+  playlistsEl.replaceChildren();
+  const hint = guestEl.querySelector(".hint");
+  if (hint && !loginBusy && hint.textContent.indexOf("正在获取") === 0) hint.textContent = guestHint;
 }
 
-function stamp() {
-  const now = new Date();
-  const pad = (value) => String(value).padStart(2, "0");
-  return (
-    now.getFullYear() +
-    pad(now.getMonth() + 1) +
-    pad(now.getDate()) +
-    "-" +
-    pad(now.getHours()) +
-    pad(now.getMinutes())
-  );
+function showQr(response) {
+  guestEl.hidden = true;
+  userEl.hidden = true;
+  logoutEl.hidden = true;
+  qrEl.hidden = false;
+  if (response && response.image) document.getElementById("qr-image").src = response.image;
+  if (response && response.message) document.getElementById("qr-text").textContent = response.message;
+  if (!qrTimer) {
+    qrTimer = setInterval(() => {
+      const pending = chrome.runtime.sendMessage({ type: "QR_TICK" });
+      if (pending && typeof pending.catch === "function") pending.catch(() => {});
+    }, 2000);
+  }
 }
 
-async function exportAs(format) {
+function renderPlaylists(lists) {
+  playlistsEl.replaceChildren();
+  if (!lists.length) {
+    const li = document.createElement("li");
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "这个账号还没有可播放的歌单。";
+    li.append(hint);
+    playlistsEl.append(li);
+    return;
+  }
+  lists.forEach((item) => {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "playlist";
+    button.dataset.id = item.id;
+    if (item.cover) {
+      const img = document.createElement("img");
+      img.alt = "";
+      img.src = item.cover;
+      img.addEventListener("error", () => {
+        const fallback = document.createElement("span");
+        fallback.className = "pl-fallback";
+        img.replaceWith(fallback);
+      });
+      button.append(img);
+    } else {
+      const fallback = document.createElement("span");
+      fallback.className = "pl-fallback";
+      button.append(fallback);
+    }
+    const meta = document.createElement("span");
+    meta.className = "pl-meta";
+    const name = document.createElement("strong");
+    name.textContent = item.name;
+    const detail = document.createElement("span");
+    detail.textContent = item.count ? item.count + " 首" : "点击播放";
+    meta.append(name, detail);
+    button.append(meta);
+    button.addEventListener("click", () => playPlaylist(item));
+    li.append(button);
+    playlistsEl.append(li);
+  });
+}
+
+async function loadLibrary() {
+  let login;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "LOGIN_STATUS" });
+    login = response && response.login;
+  } catch (err) {
+    showGuest();
+    return;
+  }
+  if (!login || !login.loggedIn) {
+    let qr = null;
+    try {
+      qr = await chrome.runtime.sendMessage({ type: "QR_STATE" });
+    } catch (err) {
+      qr = null;
+    }
+    if (qr && qr.active && qr.image) showQr(qr);
+    else showGuest();
+    return;
+  }
+  hideQr();
+  guestEl.hidden = true;
+  userEl.hidden = false;
+  logoutEl.hidden = false;
+  document.getElementById("login-meta").textContent = "正在读取歌单…";
   let response;
   try {
-    response = await chrome.runtime.sendMessage({ type: "POPUP_EXPORT" });
+    response = await chrome.runtime.sendMessage({ type: "PLAYLISTS" });
   } catch (err) {
-    showStatus("导出失败，请刷新 QQ 音乐页面。");
+    document.getElementById("login-meta").textContent = "歌单没有加载出来。";
+    playlistsEl.replaceChildren();
     return;
   }
-  if (!response || response.reason === "no-tab") {
-    showStatus("请先打开 QQ 音乐。");
+  if (!response || response.reason === "guest") {
+    showGuest();
     return;
   }
-  if (response.reason === "unreachable") {
-    showStatus(response.message || "无法读取列表，请刷新页面。");
+  if (!response.ok) {
+    document.getElementById("login-meta").textContent = "登录态还不能读取歌单，请重新扫码。";
+    playlistsEl.replaceChildren();
     return;
   }
-  const tracks = Array.isArray(response.tracks) ? response.tracks : [];
-  if (!tracks.length) {
-    showStatus("没有可导出的播放队列或歌单。");
-    return;
-  }
-
-  const sourceName = response.source === "playlist" ? "歌单" : "播放队列";
-  const base = "qqmusic-" + (response.source || "list") + "-" + stamp();
-  if (format === "json") {
-    download(base + ".json", "application/json;charset=utf-8", JSON.stringify(tracks, null, 2));
-  } else if (format === "csv") {
-    const lines = ["歌曲,歌手,专辑"];
-    tracks.forEach((track) => {
-      lines.push([csvCell(track.title), csvCell(track.artist), csvCell(track.album)].join(","));
-    });
-    download(base + ".csv", "text/csv;charset=utf-8", "\uFEFF" + lines.join("\r\n"));
-  } else {
-    const lines = tracks.map((track) => [track.title, track.artist, track.album].filter(Boolean).join(" - "));
-    download(base + ".txt", "text/plain;charset=utf-8", lines.join("\n"));
-  }
-  showStatus("已导出" + sourceName + " " + tracks.length + " 首。", true);
+  const lists = Array.isArray(response.lists) ? response.lists : [];
+  document.getElementById("login-meta").textContent = lists.length
+    ? "共 " + lists.length + " 个歌单，点击即可播放"
+    : "";
+  renderPlaylists(lists);
 }
+
+async function openLogin(kind) {
+  const hint = guestEl.querySelector(".hint");
+  const buttons = guestEl.querySelectorAll("button");
+  loginBusy = true;
+  hint.textContent = kind === "weixin" ? "正在获取微信二维码…" : "正在获取 QQ 二维码…";
+  buttons.forEach((button) => {
+    button.disabled = true;
+  });
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "LOGIN_OPEN", kind });
+    if (!response || !response.ok || !response.image) {
+      hint.textContent = (response && response.message) || "二维码没有准备好，请再点一次。";
+      return;
+    }
+    showQr(response);
+  } catch (err) {
+    hint.textContent = "二维码没有准备好，请再点一次。";
+  } finally {
+    loginBusy = false;
+    buttons.forEach((button) => {
+      button.disabled = false;
+    });
+  }
+}
+
+async function playPlaylist(item) {
+  showStatus("正在播放「" + item.name + "」…");
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "PLAY_PLAYLIST",
+      id: item.id,
+      name: item.name
+    });
+    if (response && response.state) {
+      usingLocal = true;
+      render(response.state);
+    }
+    if (response && response.ok) {
+      showStatus("已开始播放「" + item.name + "」。", true);
+      return;
+    }
+    showStatus((response && response.message) || "没有开始播放，请再点一次这个歌单。");
+  } catch (err) {
+    showStatus("没有开始播放。");
+  }
+}
+
+document.getElementById("login-qq").addEventListener("click", () => openLogin("qq"));
+document.getElementById("login-wx").addEventListener("click", () => openLogin("weixin"));
+document.getElementById("qr-cancel").addEventListener("click", async () => {
+  try {
+    await chrome.runtime.sendMessage({ type: "LOGIN_CANCEL" });
+  } catch (err) {
+    /* 取消失败时也先回到扫码入口。 */
+  }
+  showGuest();
+});
+logoutEl.addEventListener("click", async () => {
+  try {
+    await chrome.runtime.sendMessage({ type: "LOGIN_LOGOUT" });
+    showGuest();
+    usingLocal = false;
+    refresh();
+    showStatus("已退出登录。", true);
+  } catch (err) {
+    showStatus("退出没有完成。");
+  }
+});
 
 document.getElementById("open-music").addEventListener("click", () => {
   chrome.tabs.create({ url: QQ_MUSIC_URL });
@@ -247,6 +402,7 @@ document.getElementById("open-player").addEventListener("click", () => {
 document.getElementById("prev").addEventListener("click", () => sendCommand("prev-track"));
 document.getElementById("next").addEventListener("click", () => sendCommand("next-track"));
 document.getElementById("toggle").addEventListener("click", () => sendCommand("play-pause"));
+document.getElementById("mode").addEventListener("click", () => sendCommand("cycle-mode"));
 searchEl.addEventListener("input", renderHistory);
 
 document.getElementById("declutter").addEventListener("change", async (event) => {
@@ -262,18 +418,39 @@ document.getElementById("declutter").addEventListener("change", async (event) =>
   }
 });
 
-document.querySelectorAll("[data-format]").forEach((button) => {
-  button.addEventListener("click", () => exportAs(button.getAttribute("data-format")));
-});
-
 coverEl.addEventListener("error", () => {
   coverEl.hidden = true;
   document.getElementById("cover-fallback").hidden = false;
 });
 
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (!message || message.type !== "PLAYBACK" || !message.state) return;
-  if (!sender.tab || sender.tab.id !== targetTabId) return;
+  if (!message || typeof message.type !== "string") return;
+  if (message.type === "QR_STATUS") {
+    if (message.done) {
+      hideQr();
+      showStatus("登录成功。", true);
+      loadLibrary();
+      return;
+    }
+    if (message.active) showQr(message);
+    return;
+  }
+  if (message.type === "LOGIN_CHANGED") {
+    if (message.login && message.login.loggedIn) {
+      hideQr();
+      loadLibrary();
+    } else if (qrEl.hidden) {
+      showGuest();
+    }
+    return;
+  }
+  if (message.type !== "PLAYBACK" || !message.state) return;
+  if (message.local || message.state.local) {
+    usingLocal = true;
+    render(message.state);
+    return;
+  }
+  if (usingLocal || !sender.tab || sender.tab.id !== targetTabId) return;
   if (message.state.hasPlayer || message.state.title) render(message.state);
 });
 
@@ -291,3 +468,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
 refresh();
 loadHistory();
 loadSettings();
+loadLibrary();
+setInterval(refresh, 1000);

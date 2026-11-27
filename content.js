@@ -132,16 +132,17 @@
     return null;
   }
 
-  function readProgress(playingHint) {
+  function readProgress() {
     const audio = findAudio();
-    if (audio && audio.src && Number.isFinite(audio.duration) && audio.duration > 0) {
+    const source = audio && (audio.currentSrc || audio.src);
+    if (audio && source && Number.isFinite(audio.duration) && audio.duration > 0) {
       const duration = audio.duration;
       const currentTime = audio.currentTime || 0;
       return {
         currentTime,
         duration,
         progress: Math.max(0, Math.min(1, currentTime / duration)),
-        playing: !audio.paused
+        audioPlaying: !audio.paused
       };
     }
 
@@ -155,7 +156,7 @@
           currentTime,
           duration,
           progress: duration ? Math.max(0, Math.min(1, currentTime / duration)) : 0,
-          playing: playingHint
+          audioPlaying: null
         };
       }
     }
@@ -164,16 +165,16 @@
       currentTime: 0,
       duration: 0,
       progress: 0,
-      playing: playingHint
+      audioPlaying: null
     };
   }
 
   function readState() {
     const buttonPlaying = readPlayingFromButton();
-    const progress = readProgress(buttonPlaying === null ? false : buttonPlaying);
-    const audio = findAudio();
-    let playing = progress.playing;
-    if (buttonPlaying !== null && !(audio && audio.src)) playing = buttonPlaying;
+    const progress = readProgress();
+    let playing = false;
+    if (buttonPlaying === true || progress.audioPlaying === true) playing = true;
+    else if (buttonPlaying === false || progress.audioPlaying === false) playing = false;
 
     return {
       title: readTitle(),
@@ -188,46 +189,6 @@
       pageUrl: location.href,
       updatedAt: Date.now()
     };
-  }
-
-  function listRoot() {
-    const queue = q(sel.queueList);
-    if (queue && q(sel.track, queue)) return { root: queue, source: "queue" };
-    const page = q(sel.pageList);
-    if (page && q(sel.track, page)) {
-      const inPlayer = Boolean(page.closest && page.closest(sel.playerRoot));
-      return { root: page, source: inPlayer ? "queue" : "playlist" };
-    }
-    return { root: null, source: "" };
-  }
-
-  function readTrackTitle(item) {
-    const node = q(sel.trackTitle, item);
-    if (!node) return "";
-    const attr = clean(node.getAttribute("title"));
-    const text = clean(node.textContent);
-    if (attr && attr !== "Back at One") return attr;
-    return text || attr;
-  }
-
-  function readTracks() {
-    const found = listRoot();
-    if (!found.root) return { source: "", tracks: [] };
-    const nowAlbum = readAlbum();
-    const tracks = [];
-    qa(sel.track, found.root).forEach((item) => {
-      const title = readTrackTitle(item);
-      if (!title) return;
-      const artistNodes = qa(sel.trackArtist, item);
-      let artist = artistNodes.length ? joinNames(artistNodes) : "";
-      if (!artist) artist = clean(q(sel.trackArtistBox, item) && q(sel.trackArtistBox, item).textContent);
-      const albumNode = q(sel.trackAlbum, item);
-      let album = albumNode ? clean(albumNode.getAttribute("title") || albumNode.textContent) : "";
-      const playing = item.classList.contains("songlist__item--playing");
-      if (playing && !album && nowAlbum) album = nowAlbum;
-      tracks.push({ title, artist, album });
-    });
-    return { source: found.source, tracks };
   }
 
   function snapshotKey(state) {
@@ -382,6 +343,18 @@
     return true;
   }
 
+  function clickPlayAll() {
+    const nodes = qa("a.mod_btn_green, button.mod_btn_green");
+    for (let i = 0; i < nodes.length; i += 1) {
+      const text = clean(nodes[i].textContent);
+      if (text.indexOf("播放全部") !== -1) {
+        nodes[i].click();
+        return true;
+      }
+    }
+    return false;
+  }
+
   function handleCommand(command) {
     let done = false;
     if (command === "prev-track") done = clickControl(sel.prevButton);
@@ -430,8 +403,8 @@
         sendResponse({ ok: true, state: readState() });
         return;
       }
-      if (message.type === "EXPORT_QUEUE") {
-        sendResponse(Object.assign({ ok: true }, readTracks()));
+      if (message.type === "PLAY_ALL") {
+        sendResponse(clickPlayAll() ? { ok: true } : { ok: false, reason: "wait" });
         return;
       }
     } catch (err) {

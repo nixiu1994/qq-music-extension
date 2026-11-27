@@ -9,6 +9,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === "PLAYBACK") return;
 
+  if (message.type === "OFFSCREEN_EVENT") {
+    onOffscreenEvent(message);
+    return;
+  }
+
   if (message.type === "POPUP_STATUS") {
     popupStatus()
       .then(sendResponse)
@@ -23,10 +28,55 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === "POPUP_EXPORT") {
-    exportQueue()
+  if (message.type === "LOGIN_STATUS") {
+    readLogin()
+      .then((login) => sendResponse({ ok: true, login: publicLogin(login) }))
+      .catch(() => sendResponse({ ok: false, login: { loggedIn: false, uin: "" } }));
+    return true;
+  }
+
+  if (message.type === "LOGIN_OPEN") {
+    openLogin(message.kind)
       .then(sendResponse)
-      .catch(() => sendResponse({ ok: false, reason: "error", tracks: [] }));
+      .catch(() => sendResponse({ ok: false, message: "二维码没有准备好。" }));
+    return true;
+  }
+
+  if (message.type === "LOGIN_CANCEL") {
+    stopQr()
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === "QR_STATE") {
+    sendResponse(qrState());
+    return;
+  }
+
+  if (message.type === "QR_TICK") {
+    tickQr().catch(() => {});
+    return;
+  }
+
+  if (message.type === "LOGIN_LOGOUT") {
+    logout()
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === "PLAYLISTS") {
+    loadPlaylists()
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false, lists: [], reason: "error" }));
+    return true;
+  }
+
+  if (message.type === "PLAY_PLAYLIST") {
+    playPlaylist(message.id, message.name)
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false, reason: "error", message: "没有开始播放。" }));
     return true;
   }
 });
@@ -51,6 +101,9 @@ async function findQqMusicTab() {
 }
 
 async function forwardCommand(command) {
+  await deckReady;
+  if (command === "cycle-mode") return cyclePlayMode();
+  if (deck && deck.songs.length) return controlDeck(command);
   const tab = await findQqMusicTab();
   if (!tab) return { ok: false, reason: "no-tab" };
   try {
@@ -70,6 +123,18 @@ async function forwardCommand(command) {
 }
 
 async function popupStatus() {
+  await deckReady;
+  const local = deckState();
+  if (local) {
+    let stored = null;
+    try {
+      const data = await chrome.storage.local.get("playback");
+      stored = data.playback || null;
+    } catch (err) {
+      stored = null;
+    }
+    return { ok: true, tab: null, state: local, stored };
+  }
   const tab = await findQqMusicTab();
   let stored = null;
   try {
@@ -105,23 +170,977 @@ async function popupStatus() {
   }
 }
 
-async function exportQueue() {
-  const tab = await findQqMusicTab();
-  if (!tab) return { ok: false, reason: "no-tab", tracks: [], source: "" };
+const PLAYER_URL = "https://y.qq.com/n/ryqq_v2/player";
+const LOGIN_COOKIES = [
+  "uin", "skey", "p_uin", "p_skey", "luin", "lskey", "p_luin", "p_lskey",
+  "qm_keyst", "qqmusic_key", "qqmusic_uin", "wxopenid", "wxrefresh_token", "wxunionid",
+  "login_type", "tmeLoginType", "wxuin", "psrf_qqaccess_token", "psrf_qqopenid",
+  "psrf_qqrefresh_token", "psrf_qqunionid"
+];
+
+let qr = null;
+
+function parseUin(raw) {
+  if (!raw) return "";
+  let value = String(raw);
+  try { value = decodeURIComponent(value); } catch (err) { /* 保持原值 */ }
+  if (value.charAt(0) === "o") value = value.slice(1);
+  if (!/^\d+$/.test(value) || value === "0") return "";
+  return value;
+}
+
+async function readLogin() {
+  const all = await chrome.cookies.getAll({ domain: "qq.com" });
+  const map = {};
+  all.forEach((cookie) => {
+    if (map[cookie.name] == null) map[cookie.name] = cookie.value;
+  });
+  const weixin = map.login_type === "2";
+  const uin = parseUin(map.qqmusic_uin) || parseUin(map.wxuin) || parseUin(map.uin) || parseUin(map.p_uin);
+  const key = map.qm_keyst || map.qqmusic_key || map.p_skey || map.skey || "";
+  return { loggedIn: Boolean(uin && key), uin: uin || "", weixin, key };
+}
+
+function notifyLogin(login) {
+  const pending = chrome.runtime.sendMessage({ type: "LOGIN_CHANGED", login: publicLogin(login) });
+  if (pending && typeof pending.catch === "function") pending.catch(() => {});
+}
+
+function publicLogin(login) {
+  return {
+    loggedIn: Boolean(login && login.loggedIn),
+    uin: login && login.uin || "",
+    weixin: Boolean(login && login.weixin)
+  };
+}
+
+function gtk5381(text) {
+  let hash = 5381;
+  const value = String(text || "");
+  for (let i = 0; i < value.length; i += 1) hash += (hash << 5) + value.charCodeAt(i);
+  return hash & 2147483647;
+}
+
+function hash33(text) {
+  let hash = 0;
+  for (let i = 0; i < text.length; i += 1) hash += (hash << 5) + text.charCodeAt(i);
+  return hash & 2147483647;
+}
+
+function bytesToDataUrl(buffer, mime) {
+  const bytes = new Uint8Array(buffer);
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 1) text += String.fromCharCode(bytes[i]);
+  const type = String(mime || "image/png").split(";")[0] || "image/png";
+  return "data:" + type + ";base64," + btoa(text);
+}
+
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timeout")), ms);
+    promise.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    }, (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+async function cookieValue(name) {
+  const all = await chrome.cookies.getAll({ domain: "qq.com", name });
+  return all.length ? all[0].value : "";
+}
+
+function qrState() {
+  if (!qr) return { ok: true, active: false };
+  return {
+    ok: true,
+    active: true,
+    image: qr.image || "",
+    message: qr.message || "",
+    status: qr.status || "wait"
+  };
+}
+
+function notifyQr() {
+  const pending = chrome.runtime.sendMessage(Object.assign({ type: "QR_STATUS" }, qrState()));
+  if (pending && typeof pending.catch === "function") pending.catch(() => {});
+}
+
+async function ensureOffscreen() {
   try {
-    const response = await chrome.tabs.sendMessage(tab.id, { type: "EXPORT_QUEUE" });
-    return {
-      ok: true,
-      source: (response && response.source) || "",
-      tracks: (response && response.tracks) || []
-    };
+    if (chrome.offscreen.hasDocument && await chrome.offscreen.hasDocument()) return;
+    await chrome.offscreen.createDocument({
+      url: "offscreen.html",
+      reasons: ["AUDIO_PLAYBACK", "WORKERS"],
+      justification: "在助手内播放歌曲，并在弹窗关闭后继续查询扫码结果"
+    });
   } catch (err) {
-    return {
-      ok: false,
-      reason: "unreachable",
-      tracks: [],
-      source: "",
-      message: "无法读取列表，请刷新 QQ 音乐页面。"
-    };
+    /* 弹窗打开时自己也会轮询。 */
   }
 }
+
+async function closeOffscreen() {
+  try {
+    if (!chrome.offscreen.hasDocument || !(await chrome.offscreen.hasDocument())) return;
+    await chrome.offscreen.closeDocument();
+  } catch (err) {
+    /* 没有后台页时直接忽略。 */
+  }
+}
+
+async function stopQr() {
+  qr = null;
+  await closeOffscreen();
+}
+
+async function openLogin(kind) {
+  await stopQr();
+  let started;
+  try {
+    started = await withTimeout(kind === "weixin" ? startWeixinQr() : startQqQr(), 12000);
+  } catch (err) {
+    return { ok: false, message: "二维码获取超时，请再点一次。" };
+  }
+  if (!started.ok) return started;
+  ensureOffscreen().catch(() => {});
+  return Object.assign({ ok: true }, qrState());
+}
+
+async function startQqQr() {
+  const back = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=" + encodeURIComponent(PLAYER_URL);
+  const xlogin = "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=716027609&daid=383&style=33&pt_3rd_aid=100497308&hide_title_bar=1&hide_border=1&s_url="
+    + encodeURIComponent(back);
+  await fetch(xlogin, { credentials: "include" });
+  const pic = await fetch(
+    "https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t="
+      + Math.random() + "&daid=383&pt_3rd_aid=100497308&u1=" + encodeURIComponent(back),
+    { credentials: "include" }
+  );
+  if (!pic.ok) return { ok: false, message: "二维码没有准备好。" };
+  qr = {
+    kind: "qq",
+    back,
+    status: "wait",
+    message: "请用手机 QQ 扫描二维码",
+    image: bytesToDataUrl(await pic.arrayBuffer(), "image/png"),
+    busy: false
+  };
+  return { ok: true };
+}
+
+async function startWeixinQr() {
+  const back = "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=" + encodeURIComponent(PLAYER_URL);
+  const pageUrl = "https://open.weixin.qq.com/connect/qrconnect?appid=wx48db31d50e334801&redirect_uri="
+    + encodeURIComponent(back) + "&response_type=code&scope=snsapi_login&state=STATE";
+  const page = await fetch(pageUrl, { credentials: "include" });
+  const html = await page.text();
+  const matched = /\/connect\/qrcode\/([A-Za-z0-9_-]+)/.exec(html);
+  if (!matched) return { ok: false, message: "微信没有返回二维码，请再点一次。" };
+  const pic = await fetch("https://open.weixin.qq.com/connect/qrcode/" + matched[1], { credentials: "include" });
+  if (!pic.ok) return { ok: false, message: "微信二维码图片没有下载到，请再点一次。" };
+  qr = {
+    kind: "weixin",
+    uuid: matched[1],
+    status: "wait",
+    message: "请用微信扫描二维码",
+    image: bytesToDataUrl(await pic.arrayBuffer(), pic.headers.get("content-type") || "image/jpeg"),
+    busy: false
+  };
+  return { ok: true };
+}
+
+async function tickQr() {
+  if (!qr || qr.busy) return;
+  qr.busy = true;
+  const current = qr;
+  try {
+    if (current.kind === "weixin") await tickWeixin(current);
+    else await tickQq(current);
+  } catch (err) {
+    if (qr === current) {
+      current.status = "error";
+      current.message = "登录状态没有读到，请取消后重试。";
+      notifyQr();
+    }
+  } finally {
+    if (qr === current) current.busy = false;
+  }
+}
+
+async function tickQq(current) {
+  const qrsig = await cookieValue("qrsig");
+  const sig = await cookieValue("pt_login_sig");
+  if (!qrsig) {
+    current.message = "二维码已失效，请取消后重试。";
+    notifyQr();
+    return;
+  }
+  const query = [
+    "appid=716027609", "e=2", "l=M", "s=3", "d=72", "v=4", "daid=383", "pt_3rd_aid=100497308",
+    "u1=" + encodeURIComponent(current.back),
+    "ptqrtoken=" + hash33(qrsig),
+    "ptredirect=0", "h=1", "t=1", "g=1", "from_ui=1", "ptlang=2052",
+    "action=0-0-" + Date.now(),
+    "js_ver=25040111", "js_type=1",
+    "login_sig=" + encodeURIComponent(sig),
+    "pt_uistyle=40", "aid=716027609"
+  ].join("&");
+  const response = await fetch("https://xui.ptlogin2.qq.com/ssl/ptqrlogin?" + query, {
+    credentials: "include",
+    headers: { referer: "https://xui.ptlogin2.qq.com/cgi-bin/xlogin" }
+  });
+  const text = await response.text();
+  const parsed = parsePtui(text);
+  if (!parsed) return;
+  if (parsed.code === "67" && current.status !== "scan") {
+    current.status = "scan";
+    current.message = "已扫码，请在手机上确认登录";
+    notifyQr();
+    return;
+  }
+  if (parsed.code === "65") {
+    await startQqQr();
+    if (qr) {
+      qr.status = "expired";
+      qr.message = "二维码已刷新，请重新扫描";
+      notifyQr();
+    }
+    return;
+  }
+  if (parsed.code !== "0" || !parsed.url) return;
+  const landed = await followToCode(parsed.url);
+  if (!landed) {
+    current.status = "error";
+    current.message = "登录没有完成，请取消后重试。";
+    notifyQr();
+    return;
+  }
+  await finishQr("1", landed);
+}
+
+async function tickWeixin(current) {
+  const response = await fetch(
+    "https://long.open.weixin.qq.com/connect/l/qrconnect?uuid=" + encodeURIComponent(current.uuid),
+    { credentials: "include" }
+  );
+  const text = await response.text();
+  const err = /wx_errcode\s*=\s*(\d+)/.exec(text);
+  const auth = /wx_code\s*=\s*'([^']*)'/.exec(text);
+  const code = err ? err[1] : "";
+  if (code === "404" && current.status !== "scan") {
+    current.status = "scan";
+    current.message = "已扫码，请在微信上确认登录";
+    notifyQr();
+    return;
+  }
+  if (code === "402" || code === "403") {
+    await startWeixinQr();
+    if (qr) {
+      qr.message = code === "403" ? "已取消，请重新扫描" : "二维码已刷新，请重新扫描";
+      notifyQr();
+    }
+    return;
+  }
+  if (code === "405" && auth && auth[1]) await finishQr("2", auth[1]);
+}
+
+function parsePtui(text) {
+  const matched = /ptuiCB\((.*)\)/.exec(text || "");
+  if (!matched) return null;
+  const parts = [];
+  const re = /'([^']*)'/g;
+  let item;
+  while ((item = re.exec(matched[1]))) parts.push(item[1]);
+  if (!parts.length) return null;
+  return { code: parts[0], url: (parts[2] || "").replace(/\\\//g, "/") };
+}
+
+async function followToCode(url) {
+  const response = await fetch(url, { credentials: "include", redirect: "follow" });
+  try {
+    return new URL(response.url || url).searchParams.get("code") || "";
+  } catch (err) {
+    return "";
+  }
+}
+
+async function finishQr(loginType, code) {
+  const body = loginType === "2"
+    ? {
+      comm: { g_tk: 5381, platform: "yqq", ct: 24, cv: 0, tmeAppID: "qqmusic", tmeLoginType: "1" },
+      req: {
+        module: "music.login.LoginServer",
+        method: "Login",
+        param: { strAppid: "wx48db31d50e334801", code }
+      }
+    }
+    : {
+      comm: { g_tk: 5381, platform: "yqq", ct: 24, cv: 0 },
+      req: { module: "QQConnectLogin.LoginServer", method: "QQLogin", param: { code } }
+    };
+  const response = await fetch("https://u.y.qq.com/cgi-bin/musicu.fcg", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      accept: "*/*",
+      "content-type": "application/x-www-form-urlencoded",
+      origin: "https://y.qq.com",
+      referer: "https://y.qq.com/portal/wx_redirect.html"
+    },
+    body: JSON.stringify(body)
+  });
+  const text = await response.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (err) { data = null; }
+  const block = data && (data.req || data.req_0);
+  if (!data || data.code !== 0 || !block || block.code !== 0) {
+    if (qr) {
+      qr.status = "error";
+      qr.message = "登录没有完成，请取消后重试。";
+      notifyQr();
+    }
+    return;
+  }
+  await storeSession(sessionFrom(text, block.data), loginType);
+  qr = null;
+  await closeOffscreen();
+  const login = await readLogin();
+  notifyLogin(login);
+  const pending = chrome.runtime.sendMessage({ type: "QR_STATUS", ok: true, active: false, done: true });
+  if (pending && typeof pending.catch === "function") pending.catch(() => {});
+}
+
+function sessionFrom(text, data) {
+  const source = String(text || "");
+  const musicid = /"musicid"\s*:\s*"?(\d+)"?/.exec(source);
+  const musickey = /"musickey"\s*:\s*"([^"]+)"/.exec(source)
+    || /"qm_keyst"\s*:\s*"([^"]+)"/.exec(source)
+    || /"qqmusic_key"\s*:\s*"([^"]+)"/.exec(source);
+  const nested = data && typeof data === "object" ? data : {};
+  return {
+    musicid: (musicid && musicid[1]) || String(nested.musicid || nested.str_musicid || ""),
+    musickey: (musickey && musickey[1]) || String(nested.musickey || nested.qm_keyst || "")
+  };
+}
+
+async function setLoginCookie(name, value) {
+  if (!name || value == null || value === "") return;
+  await chrome.cookies.set({
+    url: "https://y.qq.com/",
+    name,
+    value: String(value),
+    domain: ".qq.com",
+    path: "/",
+    secure: true,
+    expirationDate: Math.floor(Date.now() / 1000) + 86400 * 30
+  });
+}
+
+async function storeSession(session, loginType) {
+  const musicid = session && session.musicid ? String(session.musicid) : "";
+  const musickey = session && session.musickey ? String(session.musickey) : "";
+  await setLoginCookie("login_type", loginType);
+  await setLoginCookie("tmeLoginType", loginType === "2" ? "1" : "2");
+  if (musicid) {
+    await setLoginCookie("uin", musicid);
+    await setLoginCookie("qqmusic_uin", musicid);
+    if (loginType === "2") await setLoginCookie("wxuin", musicid);
+  }
+  if (musickey) {
+    await setLoginCookie("qqmusic_key", musickey);
+    await setLoginCookie("qm_keyst", musickey);
+  }
+}
+
+async function logout() {
+  await stopQr();
+  await stopDeck();
+  const all = await chrome.cookies.getAll({ domain: "qq.com" });
+  const wanted = new Set(LOGIN_COOKIES);
+  await Promise.all(all.filter((cookie) => wanted.has(cookie.name)).map((cookie) => {
+    const host = String(cookie.domain || "").replace(/^\./, "");
+    const url = (cookie.secure ? "https://" : "http://") + host + (cookie.path || "/");
+    return chrome.cookies.remove({ url, name: cookie.name });
+  }));
+  notifyLogin({ loggedIn: false, uin: "", weixin: false });
+  return { ok: true };
+}
+
+function playlistFrom(item) {
+  if (!item || typeof item !== "object") return null;
+  const id = item.tid || item.dissid || item.dirId || item.dirid || "";
+  const name = item.dirName || item.dissname || item.diss_name || item.title || item.name || "";
+  if (!id || !name) return null;
+  let cover = item.picUrl || item.picurl || item.imgurl || item.logo || item.diss_cover || item.albumPic || "";
+  if (cover.indexOf("//") === 0) cover = "https:" + cover;
+  const count = Number(item.songNum || item.songnum || item.song_cnt || item.total_song_num || 0);
+  return {
+    id: String(id),
+    name: String(name),
+    cover: cover || "",
+    count: Number.isFinite(count) ? count : 0
+  };
+}
+
+function addPlaylists(lists, seen, raw) {
+  if (!Array.isArray(raw)) return;
+  raw.forEach((item) => {
+    const next = playlistFrom(item);
+    if (!next || seen.has(next.id)) return;
+    seen.add(next.id);
+    lists.push(next);
+  });
+}
+
+async function createdPlaylists(login) {
+  const query = new URLSearchParams({
+    hostuin: login.uin,
+    sin: "0",
+    size: "200",
+    g_tk: String(gtk5381(login.key)),
+    format: "json",
+    inCharset: "utf8",
+    outCharset: "utf-8",
+    notice: "0",
+    platform: "yqq.json",
+    needNewCode: "0"
+  });
+  const response = await fetch("https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?" + query.toString(), {
+    credentials: "include",
+    headers: { referer: "https://y.qq.com/" }
+  });
+  const data = await response.json();
+  const body = data && data.data;
+  return (body && (body.disslist || body.list)) || [];
+}
+
+async function favoredPlaylists(login) {
+  const query = new URLSearchParams({
+    ct: "20",
+    cid: "205360956",
+    userid: login.uin,
+    reqtype: "3",
+    sin: "0",
+    ein: "200",
+    g_tk: String(gtk5381(login.key)),
+    format: "json"
+  });
+  const response = await fetch("https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg?" + query.toString(), {
+    credentials: "include",
+    headers: { referer: "https://y.qq.com/" }
+  });
+  const data = await response.json();
+  const body = data && data.data;
+  return (body && (body.cdlist || body.list)) || [];
+}
+
+async function loadPlaylists() {
+  const login = await readLogin();
+  if (!login.loggedIn) return { ok: false, reason: "guest", lists: [], login: publicLogin(login) };
+  const lists = [];
+  const seen = new Set();
+  let reached = false;
+  try {
+    const data = await musicu({
+      "music.musicasset.PlaylistBaseRead": {
+        module: "music.musicasset.PlaylistBaseRead",
+        method: "GetPlaylistByUin",
+        param: { uin: String(login.uin), bWithoutStatus: false }
+      }
+    });
+    const block = data && data["music.musicasset.PlaylistBaseRead"];
+    if (block && block.code === 0) {
+      reached = true;
+      addPlaylists(lists, seen, block.data && block.data.v_playlist);
+    }
+  } catch (err) {
+    reached = false;
+  }
+  if (!lists.length) {
+    try {
+      const created = await createdPlaylists(login);
+      if (created.length) reached = true;
+      addPlaylists(lists, seen, created);
+    } catch (err) { /* 自建歌单接口失败时继续看收藏。 */ }
+    try {
+      const favored = await favoredPlaylists(login);
+      if (favored.length) reached = true;
+      addPlaylists(lists, seen, favored);
+    } catch (err) { /* 收藏歌单接口失败时使用前面已经拿到的列表。 */ }
+  }
+  if (!lists.length && !reached) {
+    return { ok: false, reason: "denied", lists: [], login: publicLogin(login) };
+  }
+  return { ok: true, lists, login: publicLogin(login) };
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+let deck = null;
+let playToken = 0;
+const PLAY_MODES = ["order", "shuffle", "single"];
+let playMode = "order";
+
+function normalizeMode(mode) {
+  return PLAY_MODES.indexOf(mode) === -1 ? "order" : mode;
+}
+
+const modeReady = chrome.storage.local.get("playMode").then((data) => {
+  if (data && PLAY_MODES.indexOf(data.playMode) !== -1) playMode = data.playMode;
+}).catch(() => {});
+
+const deckReady = modeReady.then(() => chrome.storage.session.get("deck")).then(async (data) => {
+  const saved = data && data.deck;
+  if (!saved || !Array.isArray(saved.songs) || !saved.songs.length) return;
+  deck = saved;
+  playToken = saved.token || 0;
+  if (PLAY_MODES.indexOf(saved.mode) !== -1) playMode = saved.mode;
+  deck.mode = playMode;
+  try {
+    const live = await chrome.runtime.sendMessage({ type: "OFFSCREEN_CMD", command: "state" });
+    if (live && live.ok && live.token && live.token === deck.token && live.src) {
+      deck.currentTime = live.currentTime || 0;
+      if (live.duration > 0) deck.duration = live.duration;
+      deck.playing = live.paused === false;
+      return;
+    }
+  } catch (err) {
+    /* 后台播放页不在时，只保留上次的歌曲。 */
+  }
+  deck.playing = false;
+}).catch(() => {});
+
+function persistDeck() {
+  const slim = deck ? {
+    playlistId: deck.playlistId,
+    playlistName: deck.playlistName || "",
+    songs: deck.songs,
+    index: deck.index,
+    token: deck.token || 0,
+    mode: normalizeMode(deck.mode || playMode),
+    played: Array.isArray(deck.played) ? deck.played.slice(-50) : [],
+    playing: Boolean(deck.playing),
+    currentTime: deck.currentTime || 0,
+    duration: deck.duration || 0,
+    url: deck.url || ""
+  } : null;
+  chrome.storage.session.set({ deck: slim }).catch(() => {});
+}
+
+function deckState() {
+  if (!deck || !Array.isArray(deck.songs) || !deck.songs.length) return null;
+  const song = deck.songs[deck.index];
+  if (!song) return null;
+  const duration = deck.duration || song.duration || 0;
+  const currentTime = deck.currentTime || 0;
+  return {
+    local: true,
+    hasPlayer: true,
+    title: song.name || "未知歌曲",
+    artist: song.artist || "",
+    album: song.album || "",
+    cover: song.cover || "",
+    playing: Boolean(deck.playing),
+    currentTime,
+    duration,
+    progress: duration ? currentTime / duration : 0,
+    mode: normalizeMode(deck.mode || playMode)
+  };
+}
+
+function notifyPlayback() {
+  const state = deckState();
+  if (!state) return;
+  const pending = chrome.runtime.sendMessage({ type: "PLAYBACK", state, local: true });
+  if (pending && typeof pending.catch === "function") pending.catch(() => {});
+}
+
+function asId(id) {
+  const text = String(id || "");
+  if (!/^\d+$/.test(text)) return text;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : text;
+}
+
+async function musicu(payload) {
+  const login = await readLogin();
+  const key = login.key || "";
+  const token = key ? gtk5381(key) : 5381;
+  const comm = Object.assign({
+    format: "json",
+    ct: 24,
+    cv: 4747474,
+    platform: "yqq.json",
+    needNewCode: 1,
+    uin: login.uin || "0",
+    authst: key,
+    g_tk: token,
+    g_tk_new_20200303: token
+  }, payload && payload.comm);
+  const body = Object.assign({}, payload, { comm });
+  const query = new URLSearchParams({
+    format: "json",
+    g_tk: String(token),
+    loginUin: login.uin || "0",
+    data: JSON.stringify(body)
+  });
+  const response = await fetch("https://u.y.qq.com/cgi-bin/musicu.fcg?" + query.toString(), {
+    credentials: "include",
+    headers: {
+      referer: "https://y.qq.com/",
+      origin: "https://y.qq.com"
+    }
+  });
+  return response.json();
+}
+
+function songFrom(item) {
+  if (!item || typeof item !== "object") return null;
+  const mid = item.mid || item.songmid || "";
+  if (!mid) return null;
+  const media = (item.file && item.file.media_mid) || item.media_mid || item.strMediaMid || mid;
+  const singers = Array.isArray(item.singer) ? item.singer : [];
+  const artist = singers.map((singer) => singer && singer.name).filter(Boolean).join(" / ");
+  const album = (item.album && (item.album.name || item.album.title)) || item.albumname || "";
+  const albumMid = (item.album && (item.album.mid || item.album.pmid)) || item.albummid || "";
+  return {
+    mid: String(mid),
+    media: String(media),
+    name: String(item.name || item.title || item.songname || "未知歌曲"),
+    artist,
+    album: String(album || ""),
+    cover: albumMid ? "https://y.qq.com/music/photo_new/T002R300x300M000" + albumMid + ".jpg" : "",
+    duration: Number(item.interval) || 0
+  };
+}
+
+async function fetchSongPage(id, begin, size) {
+  const login = await readLogin();
+  const data = await musicu({
+    comm: { ct: 24, cv: 0, uin: login.uin || "0" },
+    req_1: {
+      module: "music.srfDissInfo.aiDissInfo",
+      method: "uniform_get_Dissinfo",
+      param: {
+        disstid: asId(id),
+        song_begin: begin,
+        song_num: size,
+        tag: 1,
+        userinfo: 0,
+        orderlist: 1
+      }
+    }
+  });
+  const body = data && data.req_1 && data.req_1.data;
+  const list = body && (body.songlist || body.songInfoList || body.songList);
+  const songs = [];
+  if (Array.isArray(list)) {
+    list.forEach((item) => {
+      const song = songFrom(item);
+      if (song) songs.push(song);
+    });
+  }
+  const total = Number(body && body.total_song_num) || 0;
+  return { songs, total };
+}
+
+async function fillPlaylist(id, playlistId) {
+  let begin = 50;
+  while (begin < 500 && deck && deck.playlistId === playlistId) {
+    let page;
+    try {
+      page = await fetchSongPage(id, begin, 50);
+    } catch (err) {
+      return;
+    }
+    if (!deck || deck.playlistId !== playlistId || !page.songs.length) return;
+    deck.songs = deck.songs.concat(page.songs);
+    persistDeck();
+    if (page.songs.length < 50) return;
+    begin += 50;
+  }
+}
+
+function httpsUrl(sip, purl) {
+  let base = String(sip || "").replace(/^http:\/\//i, "https://");
+  if (!base) return "";
+  if (!base.endsWith("/")) base += "/";
+  return base + String(purl || "").replace(/^\//, "");
+}
+
+async function songUrl(song) {
+  const login = await readLogin();
+  const medias = [song.media];
+  if (song.mid && song.mid !== song.media) medias.push(song.mid);
+  const qualities = [
+    ["M500", ".mp3"],
+    ["C400", ".m4a"],
+    ["M800", ".mp3"]
+  ];
+  for (let i = 0; i < medias.length; i += 1) {
+    for (let j = 0; j < qualities.length; j += 1) {
+      const filename = qualities[j][0] + medias[i] + qualities[j][1];
+      let data;
+      try {
+        data = await musicu({
+          req_0: {
+            module: "vkey.GetVkeyServer",
+            method: "CgiGetVkey",
+            param: {
+              filename: [filename],
+              guid: "10000",
+              songmid: [song.mid],
+              songtype: [0],
+              uin: login.uin || "0",
+              loginflag: 1,
+              platform: "20"
+            }
+          },
+          comm: { uin: Number(login.uin) || 0, format: "json", ct: 24, cv: 0 }
+        });
+      } catch (err) {
+        continue;
+      }
+      const block = data && data.req_0 && data.req_0.data;
+      const info = block && block.midurlinfo && block.midurlinfo[0];
+      if (!info || !info.purl) continue;
+      const sips = Array.isArray(block.sip) ? block.sip : [];
+      const sip = sips.find((item) => String(item).indexOf("https://") === 0) || sips[0];
+      const url = httpsUrl(sip, info.purl);
+      if (url) return url;
+    }
+  }
+  return "";
+}
+
+async function tellOffscreen(message) {
+  await ensureOffscreen();
+  try {
+    return await chrome.runtime.sendMessage(Object.assign({ type: "OFFSCREEN_CMD" }, message));
+  } catch (err) {
+    await delay(250);
+    return chrome.runtime.sendMessage(Object.assign({ type: "OFFSCREEN_CMD" }, message));
+  }
+}
+
+async function rememberSong(song) {
+  const data = await chrome.storage.local.get("history");
+  const history = Array.isArray(data.history) ? data.history : [];
+  const top = history[0];
+  if (top && top.title === song.name && top.artist === song.artist) return;
+  history.unshift({
+    title: song.name,
+    artist: song.artist || "",
+    album: song.album || "",
+    cover: song.cover || "",
+    playedAt: Date.now()
+  });
+  await chrome.storage.local.set({ history: history.slice(0, 500) });
+}
+
+async function playAt(index) {
+  if (!deck || !deck.songs.length) return { ok: false, reason: "empty", message: "这个歌单里没有可以播放的歌曲。" };
+  const count = deck.songs.length;
+  let next = index;
+  if (next < 0) next = count - 1;
+  if (next >= count) next = 0;
+  const start = next;
+  const token = ++playToken;
+  let tries = 0;
+  do {
+    if (token !== playToken) return { ok: false, reason: "replaced" };
+    const song = deck.songs[next];
+    deck.index = next;
+    deck.token = token;
+    deck.url = "";
+    deck.currentTime = 0;
+    deck.duration = song.duration || 0;
+    deck.playing = false;
+    notifyPlayback();
+    const url = await songUrl(song);
+    if (token !== playToken) return { ok: false, reason: "replaced" };
+    if (url) {
+      deck.url = url;
+      let response = null;
+      try {
+        response = await tellOffscreen({
+          command: "play",
+          url,
+          token,
+          loop: normalizeMode(deck.mode || playMode) === "single"
+        });
+      } catch (err) {
+        response = null;
+      }
+      if (token !== playToken) return { ok: false, reason: "replaced" };
+      if (response && response.ok) {
+        deck.playing = true;
+        persistDeck();
+        notifyPlayback();
+        rememberSong(song).catch(() => {});
+        return { ok: true, state: deckState() };
+      }
+    }
+    tries += 1;
+    if (tries >= 8) break;
+    next = (next + 1) % count;
+  } while (next !== start);
+  deck.playing = false;
+  persistDeck();
+  notifyPlayback();
+  return { ok: false, reason: "no-url", message: "这些歌曲暂时不能直接播放。", state: deckState() };
+}
+
+function pickIndex(step) {
+  const count = deck.songs.length;
+  const from = deck.index || 0;
+  const mode = normalizeMode(deck.mode || playMode);
+  if (step === "prev") {
+    if (mode === "shuffle" && Array.isArray(deck.played) && deck.played.length) return deck.played.pop();
+    return (from - 1 + count) % count;
+  }
+  if (step === "ended" && mode === "single") return from;
+  if (mode === "shuffle" && count > 1) {
+    let pick = Math.floor(Math.random() * (count - 1));
+    if (pick >= from) pick += 1;
+    return pick;
+  }
+  return (from + 1) % count;
+}
+
+function advance(step) {
+  const mode = normalizeMode(deck.mode || playMode);
+  if (step === "next" || (step === "ended" && mode !== "single")) {
+    if (!Array.isArray(deck.played)) deck.played = [];
+    deck.played.push(deck.index || 0);
+    if (deck.played.length > 50) deck.played.shift();
+  }
+  return pickIndex(step);
+}
+
+async function cyclePlayMode() {
+  await modeReady;
+  playMode = PLAY_MODES[(PLAY_MODES.indexOf(normalizeMode(playMode)) + 1) % PLAY_MODES.length];
+  chrome.storage.local.set({ playMode }).catch(() => {});
+  if (deck) {
+    deck.mode = playMode;
+    persistDeck();
+    tellOffscreen({ command: "loop", on: playMode === "single" }).catch(() => {});
+    notifyPlayback();
+  }
+  const labels = { order: "顺序播放", shuffle: "随机播放", single: "单曲循环" };
+  return { ok: true, mode: playMode, message: labels[playMode], state: deckState() };
+}
+
+function onOffscreenEvent(message) {
+  if (!deck || !message || message.token !== deck.token) return;
+  if (message.error) {
+    if (!deck.playing) return;
+    deck.playing = false;
+    playAt(deck.index + 1).catch(() => {});
+    return;
+  }
+  if (typeof message.currentTime === "number") deck.currentTime = message.currentTime;
+  if (typeof message.duration === "number" && message.duration > 0) deck.duration = message.duration;
+  if (message.ended) {
+    if (!deck.playing) return;
+    deck.playing = false;
+    playAt(advance("ended")).catch(() => {});
+    return;
+  }
+  deck.playing = message.paused === false;
+  notifyPlayback();
+}
+
+async function controlDeck(command) {
+  if (!deck || !deck.songs.length) return { ok: false, reason: "empty" };
+  if (command === "next-track") return playAt(advance("next"));
+  if (command === "prev-track") {
+    if ((deck.currentTime || 0) > 3) return playAt(deck.index);
+    return playAt(advance("prev"));
+  }
+  if (command !== "play-pause") return { ok: false, reason: "no-control" };
+  if (deck.playing) {
+    try {
+      await tellOffscreen({ command: "pause" });
+    } catch (err) {
+      return { ok: false, message: "暂停没有完成。" };
+    }
+    deck.playing = false;
+    persistDeck();
+    notifyPlayback();
+    return { ok: true, state: deckState() };
+  }
+  try {
+    const response = await tellOffscreen({ command: "resume" });
+    if (response && response.ok) {
+      deck.playing = true;
+      persistDeck();
+      notifyPlayback();
+      return { ok: true, state: deckState() };
+    }
+  } catch (err) {
+    /* 播放页已经不在，下面会重新取地址。 */
+  }
+  return playAt(deck.index);
+}
+
+async function stopDeck() {
+  playToken += 1;
+  deck = null;
+  persistDeck();
+  try {
+    await chrome.runtime.sendMessage({ type: "OFFSCREEN_CMD", command: "stop" });
+  } catch (err) {
+    /* 没有正在播放的后台页。 */
+  }
+}
+
+async function playPlaylist(id, name) {
+  await modeReady;
+  if (!id) return { ok: false, reason: "no-id", message: "没有选中歌单。" };
+  const login = await readLogin();
+  if (!login.loggedIn) return { ok: false, reason: "guest", message: "请先扫码登录。" };
+  let page;
+  try {
+    page = await fetchSongPage(id, 0, 50);
+  } catch (err) {
+    return { ok: false, reason: "error", message: "歌单没有读到，请再点一次。" };
+  }
+  if (!page.songs.length) return { ok: false, reason: "empty", message: "这个歌单里没有可以播放的歌曲。" };
+  const playlistId = String(id) + ":" + Date.now();
+  deck = {
+    playlistId,
+    playlistName: name || "",
+    songs: page.songs,
+    index: 0,
+    token: 0,
+    playing: false,
+    currentTime: 0,
+    duration: page.songs[0].duration || 0,
+    url: "",
+    mode: playMode,
+    played: []
+  };
+  const started = await playAt(0);
+  if (page.songs.length === 50) fillPlaylist(id, playlistId).catch(() => {});
+  return started;
+}
+
+let loginNoticeTimer = 0;
+
+chrome.cookies.onChanged.addListener((change) => {
+  if (!change || !change.cookie || LOGIN_COOKIES.indexOf(change.cookie.name) === -1) return;
+  if (loginNoticeTimer) clearTimeout(loginNoticeTimer);
+  loginNoticeTimer = setTimeout(() => {
+    loginNoticeTimer = 0;
+    readLogin().then(notifyLogin).catch(() => {});
+  }, 400);
+});
+
+

@@ -18,11 +18,23 @@ function expectFile(filePath) {
 
 const permissions = Array.isArray(manifest.permissions) ? manifest.permissions.slice() : [];
 const hosts = Array.isArray(manifest.host_permissions) ? manifest.host_permissions.slice() : [];
-if (permissions.slice().sort().join(",") !== "commands,storage,tabs") {
-  errors.push("permissions 必须且只能是 storage、tabs、commands");
+if (permissions.slice().sort().join(",") !== "commands,cookies,offscreen,storage,tabs") {
+  errors.push("permissions 必须且只能是 storage、tabs、commands、cookies、offscreen");
 }
-if (hosts.length !== 1 || hosts[0] !== "https://y.qq.com/*") {
-  errors.push("host_permissions 必须且只能是 https://y.qq.com/*");
+const expectedHosts = [
+  "https://*.qq.com/*",
+  "https://*.y.qq.com/*",
+  "https://long.open.weixin.qq.com/*",
+  "https://open.weixin.qq.com/*",
+  "https://ptlogin2.qq.com/*",
+  "https://qq.com/*",
+  "https://ssl.ptlogin2.qq.com/*",
+  "https://u.y.qq.com/*",
+  "https://xui.ptlogin2.qq.com/*",
+  "https://y.qq.com/*"
+].sort();
+if (hosts.slice().sort().join(",") !== expectedHosts.join(",")) {
+  errors.push("host_permissions 必须且只能是 y.qq.com、*.y.qq.com、qq.com、*.qq.com");
 }
 
 const referenced = new Set();
@@ -54,7 +66,7 @@ popupRefs.forEach((attr) => {
   }
 });
 
-const jsFiles = ["background.js", "content.js", "selectors.js", "popup/popup.js"];
+const jsFiles = ["background.js", "content.js", "selectors.js", "popup/popup.js", "offscreen.js"];
 jsFiles.forEach((file) => {
   const result = spawnSync(process.execPath, ["--check", path.join(root, file)], { encoding: "utf8" });
   if (result.status !== 0) {
