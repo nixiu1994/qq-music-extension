@@ -95,7 +95,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === "PLAY_SONG") {
-    playSearchSong(message.song)
+    playSearchSong(message.song, {
+      queue: message.queue,
+      playlistId: message.playlistId,
+      playlistName: message.playlistName
+    })
       .then(sendResponse)
       .catch(() => sendResponse({ ok: false, message: "这首歌没有播起来。" }));
     return true;
@@ -1296,24 +1300,53 @@ function incomingSong(raw) {
   };
 }
 
-async function playSearchSong(raw) {
+async function playSearchSong(raw, options) {
   await modeReady;
   const song = incomingSong(raw);
   if (!song) return { ok: false, message: "这首歌没有播起来。" };
+
+  const queueRaw = options && Array.isArray(options.queue) ? options.queue : null;
+  const queue = [];
+  if (queueRaw && queueRaw.length) {
+    const seen = new Set();
+    queueRaw.forEach((item) => {
+      const next = incomingSong(item);
+      if (!next || seen.has(next.mid)) return;
+      seen.add(next.mid);
+      queue.push(next);
+    });
+  }
+
+  let songs = queue.length ? queue : [song];
+  let index = songs.findIndex((item) => item.mid === song.mid);
+  if (index === -1) {
+    songs = [song].concat(songs.filter((item) => item.mid !== song.mid));
+    index = 0;
+  }
+
+  const sourceId = options && options.playlistId ? String(options.playlistId) : "";
+  const playlistName = options && options.playlistName
+    ? String(options.playlistName).slice(0, 200)
+    : (songs.length > 1 ? "歌单" : "搜索");
+  const playlistId = sourceId
+    ? sourceId + ":" + Date.now()
+    : (songs.length > 1 ? "queue:" : "search:") + Date.now();
+
   deck = {
-    playlistId: "search:" + Date.now(),
-    playlistName: "搜索",
-    songs: [song],
-    index: 0,
+    playlistId,
+    playlistName,
+    songs,
+    index,
     token: 0,
     playing: false,
     currentTime: 0,
-    duration: song.duration || 0,
+    duration: songs[index].duration || 0,
     url: "",
     mode: playMode,
     played: []
   };
-  const started = await playAt(0, { only: true });
+  const only = songs.length <= 1;
+  const started = await playAt(index, { only });
   if (!started || !started.ok) {
     return {
       ok: false,
@@ -1321,6 +1354,7 @@ async function playSearchSong(raw) {
       state: (started && started.state) || deckState()
     };
   }
+  if (sourceId && songs.length >= 50) fillPlaylist(sourceId, playlistId).catch(() => {});
   return started;
 }
 

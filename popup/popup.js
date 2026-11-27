@@ -185,7 +185,7 @@ async function sendCommand(command) {
   }
 }
 
-function appendSongRow(host, song, playableClass) {
+function appendSongRow(host, song, playableClass, queue) {
   const li = document.createElement("li");
   li.className = "song-row";
   const button = document.createElement("button");
@@ -198,7 +198,7 @@ function appendSongRow(host, song, playableClass) {
   button.append(title, artist);
   button.addEventListener("click", (event) => {
     event.stopPropagation();
-    playResult(song);
+    playResult(song, queue || null);
   });
   const fav = document.createElement("button");
   fav.type = "button";
@@ -272,22 +272,28 @@ async function runSearch(event) {
   searchHintEl.textContent = searchResults.length ? "找到 " + searchResults.length + " 首，点一首即可播放。" : "没有找到歌曲。";
 }
 
-async function playResult(song) {
+async function playResult(song, queue) {
   const label = song.name || "这首歌";
   showStatus("正在播放「" + label + "」…");
   searchHintEl.textContent = "正在播放「" + label + "」…";
+  const message = { type: "PLAY_SONG", song };
+  if (queue && Array.isArray(queue.songs) && queue.songs.length) {
+    message.queue = queue.songs;
+    message.playlistId = queue.playlistId || "";
+    message.playlistName = queue.playlistName || "";
+  }
   let response;
   try {
-    response = await chrome.runtime.sendMessage({ type: "PLAY_SONG", song });
+    response = await chrome.runtime.sendMessage(message);
   } catch (err) {
     showStatus("这首歌没有播起来。");
     searchHintEl.textContent = "这首歌没有播起来。";
     return;
   }
   if (!response || !response.ok) {
-    const message = (response && response.message) || "这首歌没有播起来。";
-    showStatus(message);
-    searchHintEl.textContent = message;
+    const fail = (response && response.message) || "这首歌没有播起来。";
+    showStatus(fail);
+    searchHintEl.textContent = fail;
     return;
   }
   if (response.state) {
@@ -343,7 +349,7 @@ function showQr(response) {
 const playlistSongsCache = new Map();
 let expandedPlaylistId = "";
 
-function renderPlaylistSongs(host, songs) {
+function renderPlaylistSongs(host, songs, playlist) {
   host.replaceChildren();
   if (!songs.length) {
     const empty = document.createElement("p");
@@ -352,9 +358,14 @@ function renderPlaylistSongs(host, songs) {
     host.append(empty);
     return;
   }
+  const queue = {
+    songs,
+    playlistId: playlist && playlist.id ? String(playlist.id) : "",
+    playlistName: playlist && playlist.name ? String(playlist.name) : ""
+  };
   const list = document.createElement("ul");
   list.className = "pl-songs";
-  songs.forEach((song) => appendSongRow(list, song, "result pl-song"));
+  songs.forEach((song) => appendSongRow(list, song, "result pl-song", queue));
   host.append(list);
 }
 
@@ -381,7 +392,7 @@ async function togglePlaylist(item, row, panel, toggle) {
   panel.hidden = false;
 
   if (playlistSongsCache.has(id)) {
-    renderPlaylistSongs(panel, playlistSongsCache.get(id));
+    renderPlaylistSongs(panel, playlistSongsCache.get(id), item);
     return;
   }
 
@@ -406,7 +417,7 @@ async function togglePlaylist(item, row, panel, toggle) {
   }
   const songs = Array.isArray(response.songs) ? response.songs : [];
   playlistSongsCache.set(id, songs);
-  renderPlaylistSongs(panel, songs);
+  renderPlaylistSongs(panel, songs, item);
 }
 
 function renderPlaylists(lists) {
