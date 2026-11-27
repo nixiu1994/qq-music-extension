@@ -436,6 +436,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
     return;
   }
   if (message.type === "LOGIN_CHANGED") {
+    if (loginBusy || !qrEl.hidden) return;
     if (message.login && message.login.loggedIn) {
       hideQr();
       loadLibrary();

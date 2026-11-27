@@ -175,10 +175,12 @@ const LOGIN_COOKIES = [
   "uin", "skey", "p_uin", "p_skey", "luin", "lskey", "p_luin", "p_lskey",
   "qm_keyst", "qqmusic_key", "qqmusic_uin", "wxopenid", "wxrefresh_token", "wxunionid",
   "login_type", "tmeLoginType", "wxuin", "psrf_qqaccess_token", "psrf_qqopenid",
-  "psrf_qqrefresh_token", "psrf_qqunionid"
+  "psrf_qqrefresh_token", "psrf_qqunionid",
+  "qrsig", "pt_login_sig", "pt_user_id", "pt_local_token"
 ];
 
 let qr = null;
+let loginAttempt = 0;
 
 function parseUin(raw) {
   if (!raw) return "";
@@ -249,8 +251,9 @@ function withTimeout(promise, ms) {
 }
 
 async function cookieValue(name) {
-  const all = await chrome.cookies.getAll({ domain: "qq.com", name });
-  return all.length ? all[0].value : "";
+  const all = await chrome.cookies.getAll({ name });
+  const preferred = all.find((cookie) => String(cookie.domain || "").indexOf("ptlogin2.qq.com") !== -1) || all[0];
+  return preferred ? preferred.value : "";
 }
 
 function qrState() {
@@ -296,12 +299,105 @@ async function stopQr() {
   await closeOffscreen();
 }
 
+function cookieDomain(cookie) {
+  return String(cookie.domain || "").replace(/^\./, "").toLowerCase();
+}
+
+function isLoginHost(cookie) {
+  const domain = cookieDomain(cookie);
+  return domain === "qq.com" || domain.endsWith(".qq.com");
+}
+
+async function collectLoginCookies() {
+  const queries = [
+    {},
+    { domain: "qq.com" },
+    { url: "https://y.qq.com/" },
+    { url: "https://u.y.qq.com/" },
+    { url: "https://open.weixin.qq.com/" },
+    { url: "https://long.open.weixin.qq.com/" },
+    { url: "https://xui.ptlogin2.qq.com/" }
+  ];
+  ["https://y.qq.com", "https://open.weixin.qq.com", "https://qq.com"].forEach((site) => {
+    queries.push({ domain: "qq.com", partitionKey: { topLevelSite: site } });
+    queries.push({ domain: "qq.com", partitionKey: { topLevelSite: site, hasCrossSiteAncestor: false } });
+    queries.push({ domain: "qq.com", partitionKey: { topLevelSite: site, hasCrossSiteAncestor: true } });
+  });
+  const lists = await Promise.all(queries.map(async (query) => {
+    try {
+      return await chrome.cookies.getAll(query);
+    } catch (err) {
+      return [];
+    }
+  }));
+  const seen = new Set();
+  const all = [];
+  lists.forEach((list) => {
+    list.forEach((cookie) => {
+      if (!isLoginHost(cookie)) return;
+      const id = [cookie.domain, cookie.path, cookie.name, cookie.storeId || "", JSON.stringify(cookie.partitionKey || null)].join("|");
+      if (seen.has(id)) return;
+      seen.add(id);
+      all.push(cookie);
+    });
+  });
+  return all;
+}
+
+async function removeCookie(cookie) {
+  const host = cookieDomain(cookie);
+  const path = cookie.path && cookie.path.charAt(0) === "/" ? cookie.path : "/";
+  const hosts = [host, "y.qq.com", "u.y.qq.com", "open.weixin.qq.com", "long.open.weixin.qq.com", "xui.ptlogin2.qq.com", "qq.com"];
+  const keys = [null];
+  if (cookie.partitionKey) keys.push(cookie.partitionKey);
+  for (let i = 0; i < hosts.length; i += 1) {
+    const url = "https://" + hosts[i] + path;
+    for (let k = 0; k < keys.length; k += 1) {
+      const details = { url, name: cookie.name };
+      if (cookie.storeId) details.storeId = cookie.storeId;
+      if (keys[k]) details.partitionKey = keys[k];
+      try {
+        const removed = await chrome.cookies.remove(details);
+        if (removed) return;
+      } catch (err) {
+        /* 换一个地址再删。 */
+      }
+    }
+  }
+}
+
+async function clearSessionCookies() {
+  const all = await collectLoginCookies();
+  await Promise.all(all.map((cookie) => removeCookie(cookie)));
+}
+
+async function clearAbandonedQr(attempt) {
+  if (loginAttempt !== attempt + 1) return;
+  qr = null;
+  await clearSessionCookies();
+}
+
 async function openLogin(kind) {
-  await stopQr();
+  const attempt = ++loginAttempt;
+  qr = null;
+  closeOffscreen().catch(() => {});
+  await clearSessionCookies();
+  if (attempt !== loginAttempt) {
+    return { ok: false, message: "二维码获取超时，请再点一次。" };
+  }
   let started;
   try {
-    started = await withTimeout(kind === "weixin" ? startWeixinQr() : startQqQr(), 12000);
+    started = await withTimeout(kind === "weixin" ? startWeixinQr(attempt) : startQqQr(attempt), 12000);
   } catch (err) {
+    if (attempt === loginAttempt) {
+      loginAttempt += 1;
+      qr = null;
+      closeOffscreen().catch(() => {});
+      await clearSessionCookies();
+    }
+    return { ok: false, message: "二维码获取超时，请再点一次。" };
+  }
+  if (attempt !== loginAttempt) {
     return { ok: false, message: "二维码获取超时，请再点一次。" };
   }
   if (!started.ok) return started;
@@ -309,47 +405,93 @@ async function openLogin(kind) {
   return Object.assign({ ok: true }, qrState());
 }
 
-async function startQqQr() {
+async function startQqQr(attempt) {
+  const ticket = attempt == null ? loginAttempt : attempt;
+  try {
   const back = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=" + encodeURIComponent(PLAYER_URL);
   const xlogin = "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=716027609&daid=383&style=33&pt_3rd_aid=100497308&hide_title_bar=1&hide_border=1&s_url="
     + encodeURIComponent(back);
   await fetch(xlogin, { credentials: "include" });
-  const pic = await fetch(
-    "https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t="
-      + Math.random() + "&daid=383&pt_3rd_aid=100497308&u1=" + encodeURIComponent(back),
-    { credentials: "include" }
-  );
-  if (!pic.ok) return { ok: false, message: "二维码没有准备好。" };
+  const show = "https://xui.ptlogin2.qq.com/ssl/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t="
+    + Math.random() + "&daid=383&pt_3rd_aid=100497308";
+  let pic = null;
+  try {
+    pic = await fetch(show, { credentials: "include", headers: { referer: xlogin } });
+  } catch (err) {
+    pic = null;
+  }
+  if (!pic || !pic.ok) {
+    try {
+      pic = await fetch(show, { credentials: "include" });
+    } catch (err) {
+      pic = null;
+    }
+  }
+  const buffer = pic ? await pic.arrayBuffer() : new ArrayBuffer(0);
+  const bytes = new Uint8Array(buffer);
+  const png = bytes.length > 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
+  if (ticket !== loginAttempt) return { ok: false };
+  if (!pic || !pic.ok || !png) return { ok: false, message: "QQ 二维码没有准备好，请再点一次。" };
   qr = {
     kind: "qq",
     back,
     status: "wait",
     message: "请用手机 QQ 扫描二维码",
-    image: bytesToDataUrl(await pic.arrayBuffer(), "image/png"),
+    image: bytesToDataUrl(buffer, "image/png"),
     busy: false
   };
   return { ok: true };
+  } finally {
+    if (ticket !== loginAttempt) await clearAbandonedQr(ticket);
+  }
 }
 
-async function startWeixinQr() {
-  const back = "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=" + encodeURIComponent(PLAYER_URL);
-  const pageUrl = "https://open.weixin.qq.com/connect/qrconnect?appid=wx48db31d50e334801&redirect_uri="
-    + encodeURIComponent(back) + "&response_type=code&scope=snsapi_login&state=STATE";
-  const page = await fetch(pageUrl, { credentials: "include" });
-  const html = await page.text();
-  const matched = /\/connect\/qrcode\/([A-Za-z0-9_-]+)/.exec(html);
-  if (!matched) return { ok: false, message: "微信没有返回二维码，请再点一次。" };
-  const pic = await fetch("https://open.weixin.qq.com/connect/qrcode/" + matched[1], { credentials: "include" });
-  if (!pic.ok) return { ok: false, message: "微信二维码图片没有下载到，请再点一次。" };
-  qr = {
-    kind: "weixin",
-    uuid: matched[1],
-    status: "wait",
-    message: "请用微信扫描二维码",
-    image: bytesToDataUrl(await pic.arrayBuffer(), pic.headers.get("content-type") || "image/jpeg"),
-    busy: false
-  };
-  return { ok: true };
+function isJpeg(buffer) {
+  const bytes = new Uint8Array(buffer);
+  return bytes.length > 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+}
+
+async function startWeixinQr(attempt) {
+  const ticket = attempt == null ? loginAttempt : attempt;
+  try {
+    if (ticket !== loginAttempt) return { ok: false };
+    const back = "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=" + encodeURIComponent(PLAYER_URL);
+    let lastMessage = "微信没有返回二维码，请再点一次。";
+    for (let round = 0; round < 2; round += 1) {
+      if (ticket !== loginAttempt) return { ok: false };
+      const pageUrl = "https://open.weixin.qq.com/connect/qrconnect?appid=wx48db31d50e334801&redirect_uri="
+        + encodeURIComponent(back) + "&response_type=code&scope=snsapi_login&state=" + Date.now() + round;
+      const page = await fetch(pageUrl, { credentials: "omit", cache: "no-store" });
+      const html = await page.text();
+      const matched = /\/connect\/qrcode\/([A-Za-z0-9_-]+)/.exec(html);
+      if (!matched) {
+        lastMessage = "微信没有返回二维码，请再点一次。";
+        continue;
+      }
+      const pic = await fetch("https://open.weixin.qq.com/connect/qrcode/" + matched[1], {
+        credentials: "omit",
+        cache: "no-store"
+      });
+      const buffer = pic && pic.ok ? await pic.arrayBuffer() : new ArrayBuffer(0);
+      if (ticket !== loginAttempt) return { ok: false };
+      if (!isJpeg(buffer)) {
+        lastMessage = "微信二维码图片没有下载到，请再点一次。";
+        continue;
+      }
+      qr = {
+        kind: "weixin",
+        uuid: matched[1],
+        status: "wait",
+        message: "请用微信扫描二维码",
+        image: bytesToDataUrl(buffer, "image/jpeg"),
+        busy: false
+      };
+      return { ok: true };
+    }
+    return { ok: false, message: lastMessage };
+  } finally {
+    if (ticket !== loginAttempt) await clearAbandonedQr(ticket);
+  }
 }
 
 async function tickQr() {
@@ -424,7 +566,7 @@ async function tickQq(current) {
 async function tickWeixin(current) {
   const response = await fetch(
     "https://long.open.weixin.qq.com/connect/l/qrconnect?uuid=" + encodeURIComponent(current.uuid),
-    { credentials: "include" }
+    { credentials: "omit", cache: "no-store" }
   );
   const text = await response.text();
   const err = /wx_errcode\s*=\s*(\d+)/.exec(text);
@@ -558,13 +700,7 @@ async function storeSession(session, loginType) {
 async function logout() {
   await stopQr();
   await stopDeck();
-  const all = await chrome.cookies.getAll({ domain: "qq.com" });
-  const wanted = new Set(LOGIN_COOKIES);
-  await Promise.all(all.filter((cookie) => wanted.has(cookie.name)).map((cookie) => {
-    const host = String(cookie.domain || "").replace(/^\./, "");
-    const url = (cookie.secure ? "https://" : "http://") + host + (cookie.path || "/");
-    return chrome.cookies.remove({ url, name: cookie.name });
-  }));
+  await clearSessionCookies();
   notifyLogin({ loggedIn: false, uin: "", weixin: false });
   return { ok: true };
 }
@@ -1139,6 +1275,7 @@ chrome.cookies.onChanged.addListener((change) => {
   if (loginNoticeTimer) clearTimeout(loginNoticeTimer);
   loginNoticeTimer = setTimeout(() => {
     loginNoticeTimer = 0;
+    if (qr) return;
     readLogin().then(notifyLogin).catch(() => {});
   }, 400);
 });
