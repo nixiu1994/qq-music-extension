@@ -79,6 +79,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .catch(() => sendResponse({ ok: false, reason: "error", message: "没有开始播放。" }));
     return true;
   }
+
+  if (message.type === "SEARCH") {
+    searchSongs(message.query)
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false, songs: [], message: "搜索没有完成，请再试一次。" }));
+    return true;
+  }
+
+  if (message.type === "PLAY_SONG") {
+    playSearchSong(message.song)
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false, message: "这首歌没有播起来。" }));
+    return true;
+  }
 });
 
 async function findQqMusicTab() {
@@ -1011,6 +1025,81 @@ function httpsUrl(sip, purl) {
   return base + String(purl || "").replace(/^\//, "");
 }
 
+async function searchSongs(query) {
+  const word = String(query || "").trim().slice(0, 80);
+  if (!word) return { ok: true, songs: [] };
+  const url = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?" + new URLSearchParams({
+    w: word,
+    format: "json",
+    p: "1",
+    n: "20",
+    cr: "1",
+    new_json: "1",
+    t: "0",
+    platform: "yqq.json"
+  }).toString();
+  const response = await fetch(url, {
+    headers: {
+      referer: "https://y.qq.com/",
+      origin: "https://y.qq.com"
+    }
+  });
+  const data = await response.json();
+  const list = data && data.data && data.data.song && data.data.song.list;
+  const songs = [];
+  if (Array.isArray(list)) {
+    list.forEach((item) => {
+      const song = songFrom(item);
+      if (song) songs.push(song);
+    });
+  }
+  return { ok: true, songs };
+}
+
+function incomingSong(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const mid = String(raw.mid || "").trim();
+  if (!/^[A-Za-z0-9]+$/.test(mid) || mid.length > 32) return null;
+  const cover = String(raw.cover || "");
+  return {
+    mid,
+    media: String(raw.media || mid).replace(/[^A-Za-z0-9]/g, "").slice(0, 32) || mid,
+    name: String(raw.name || "未知歌曲").slice(0, 200),
+    artist: String(raw.artist || "").slice(0, 200),
+    album: String(raw.album || "").slice(0, 200),
+    cover: cover.indexOf("https://y.qq.com/") === 0 ? cover.slice(0, 300) : "",
+    duration: Number(raw.duration) || 0
+  };
+}
+
+async function playSearchSong(raw) {
+  await modeReady;
+  const song = incomingSong(raw);
+  if (!song) return { ok: false, message: "这首歌没有播起来。" };
+  deck = {
+    playlistId: "search:" + Date.now(),
+    playlistName: "搜索",
+    songs: [song],
+    index: 0,
+    token: 0,
+    playing: false,
+    currentTime: 0,
+    duration: song.duration || 0,
+    url: "",
+    mode: playMode,
+    played: []
+  };
+  const started = await playAt(0, { only: true });
+  if (!started || !started.ok) {
+    return {
+      ok: false,
+      message: "这首歌没有播起来。",
+      state: (started && started.state) || deckState()
+    };
+  }
+  return started;
+}
+
 async function songUrl(song) {
   const login = await readLogin();
   const medias = [song.media];
@@ -1066,22 +1155,7 @@ async function tellOffscreen(message) {
   }
 }
 
-async function rememberSong(song) {
-  const data = await chrome.storage.local.get("history");
-  const history = Array.isArray(data.history) ? data.history : [];
-  const top = history[0];
-  if (top && top.title === song.name && top.artist === song.artist) return;
-  history.unshift({
-    title: song.name,
-    artist: song.artist || "",
-    album: song.album || "",
-    cover: song.cover || "",
-    playedAt: Date.now()
-  });
-  await chrome.storage.local.set({ history: history.slice(0, 500) });
-}
-
-async function playAt(index) {
+async function playAt(index, options) {
   if (!deck || !deck.songs.length) return { ok: false, reason: "empty", message: "这个歌单里没有可以播放的歌曲。" };
   const count = deck.songs.length;
   let next = index;
@@ -1089,6 +1163,7 @@ async function playAt(index) {
   if (next >= count) next = 0;
   const start = next;
   const token = ++playToken;
+  const only = Boolean(options && options.only);
   let tries = 0;
   do {
     if (token !== playToken) return { ok: false, reason: "replaced" };
@@ -1120,10 +1195,10 @@ async function playAt(index) {
         deck.playing = true;
         persistDeck();
         notifyPlayback();
-        rememberSong(song).catch(() => {});
         return { ok: true, state: deckState() };
       }
     }
+    if (only) break;
     tries += 1;
     if (tries >= 8) break;
     next = (next + 1) % count;

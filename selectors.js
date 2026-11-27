@@ -31,7 +31,6 @@
     playingArtist: ".songlist__item--playing .songlist__artist .playlist__author, .songlist__item--playing .songlist__artist a",
     playingAlbum: ".songlist__item--playing .songlist__album a, .songlist__item--playing .songlist__album",
     playingCover: ".songlist__item--playing img.songlist__pic, .songlist__item--playing .songlist__pic",
-    audio: "audio",
-    declutterClass: "qqm-declutter"
+    audio: "audio"
   };
 })(typeof globalThis !== "undefined" ? globalThis : self);

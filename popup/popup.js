@@ -5,12 +5,14 @@ const emptyEl = document.getElementById("empty");
 const playerEl = document.getElementById("player");
 const statusEl = document.getElementById("status");
 const searchEl = document.getElementById("search");
-const historyEl = document.getElementById("history");
+const resultsEl = document.getElementById("results");
+const searchHintEl = document.getElementById("search-hint");
 const coverEl = document.getElementById("cover");
 
 let targetTabId = null;
 let usingLocal = false;
-let historyItems = [];
+let searchResults = [];
+let searchToken = 0;
 let statusTimer = 0;
 let seeking = false;
 let seekRatio = 0;
@@ -171,53 +173,71 @@ async function sendCommand(command) {
   }
 }
 
-function renderHistory() {
-  const query = searchEl.value.trim().toLowerCase();
-  const matched = historyItems.filter((item) => {
-    if (!query) return true;
-    return [item.title, item.artist, item.album].join("\n").toLowerCase().indexOf(query) !== -1;
-  });
-  const countEl = document.getElementById("history-count");
-  if (!historyItems.length) {
-    countEl.textContent = "还没有听歌记录。开始播放后会自动记在这台浏览器里。";
-  } else if (query) {
-    countEl.textContent = "找到 " + matched.length + " 条";
-  } else {
-    countEl.textContent = "共 " + historyItems.length + " 条，最多保留 500 条";
-  }
-
-  historyEl.replaceChildren();
-  matched.slice(0, 80).forEach((item) => {
+function renderResults() {
+  resultsEl.replaceChildren();
+  searchResults.forEach((song) => {
     const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "result";
     const title = document.createElement("strong");
-    title.textContent = item.title || "未知歌曲";
-    const detail = document.createElement("span");
-    const when = item.playedAt
-      ? new Date(item.playedAt).toLocaleString("zh-CN", { hour12: false })
-      : "";
-    detail.textContent = [item.artist, item.album, when].filter(Boolean).join(" · ");
-    li.append(title, detail);
-    historyEl.append(li);
+    title.textContent = song.name || "未知歌曲";
+    const artist = document.createElement("span");
+    artist.textContent = song.artist || "未知歌手";
+    button.append(title, artist);
+    button.addEventListener("click", () => playResult(song));
+    li.append(button);
+    resultsEl.append(li);
   });
 }
 
-async function loadHistory() {
-  try {
-    const data = await chrome.storage.local.get("history");
-    historyItems = Array.isArray(data.history) ? data.history : [];
-  } catch (err) {
-    historyItems = [];
+async function runSearch(event) {
+  if (event) event.preventDefault();
+  const query = searchEl.value.trim();
+  const token = ++searchToken;
+  if (!query) {
+    searchResults = [];
+    renderResults();
+    searchHintEl.textContent = "输入关键字后点搜索，再点一首歌就会播放。";
+    return;
   }
-  renderHistory();
+  searchHintEl.textContent = "正在搜索…";
+  let response;
+  try {
+    response = await chrome.runtime.sendMessage({ type: "SEARCH", query });
+  } catch (err) {
+    if (token !== searchToken) return;
+    searchHintEl.textContent = "搜索没有完成，请再试一次。";
+    return;
+  }
+  if (token !== searchToken) return;
+  searchResults = response && Array.isArray(response.songs) ? response.songs : [];
+  renderResults();
+  if (!response || response.ok === false) {
+    searchHintEl.textContent = (response && response.message) || "搜索没有完成，请再试一次。";
+    return;
+  }
+  searchHintEl.textContent = searchResults.length ? "找到 " + searchResults.length + " 首，点一首即可播放。" : "没有找到歌曲。";
 }
 
-async function loadSettings() {
+async function playResult(song) {
+  searchHintEl.textContent = "正在播放「" + (song.name || "这首歌") + "」…";
+  let response;
   try {
-    const data = await chrome.storage.sync.get("settings");
-    document.getElementById("declutter").checked = Boolean(data.settings && data.settings.declutter);
+    response = await chrome.runtime.sendMessage({ type: "PLAY_SONG", song });
   } catch (err) {
-    document.getElementById("declutter").checked = false;
+    showStatus("这首歌没有播起来。");
+    searchHintEl.textContent = "这首歌没有播起来。";
+    return;
   }
+  if (!response || !response.ok) {
+    const message = (response && response.message) || "这首歌没有播起来。";
+    showStatus(message);
+    searchHintEl.textContent = message;
+    return;
+  }
+  if (response.state) render(response.state);
+  searchHintEl.textContent = "正在播放「" + (song.name || "这首歌") + "」。";
 }
 
 const guestEl = document.getElementById("login-guest");
@@ -475,20 +495,7 @@ document.getElementById("prev").addEventListener("click", () => sendCommand("pre
 document.getElementById("next").addEventListener("click", () => sendCommand("next-track"));
 document.getElementById("toggle").addEventListener("click", () => sendCommand("play-pause"));
 document.getElementById("mode").addEventListener("click", () => sendCommand("cycle-mode"));
-searchEl.addEventListener("input", renderHistory);
-
-document.getElementById("declutter").addEventListener("change", async (event) => {
-  const declutter = event.target.checked;
-  try {
-    const data = await chrome.storage.sync.get("settings");
-    const settings = Object.assign({}, data.settings, { declutter });
-    await chrome.storage.sync.set({ settings });
-    showStatus(declutter ? "已开启界面精简。" : "已关闭界面精简。", true);
-  } catch (err) {
-    event.target.checked = !declutter;
-    showStatus("设置没能保存。");
-  }
-});
+document.getElementById("search-form").addEventListener("submit", runSearch);
 
 coverEl.addEventListener("error", () => {
   coverEl.hidden = true;
@@ -527,19 +534,6 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (message.state.hasPlayer || message.state.title) render(message.state);
 });
 
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.history) {
-    historyItems = Array.isArray(changes.history.newValue) ? changes.history.newValue : [];
-    renderHistory();
-  }
-  if (area === "sync" && changes.settings) {
-    const next = changes.settings.newValue;
-    document.getElementById("declutter").checked = Boolean(next && next.declutter);
-  }
-});
-
 refresh();
-loadHistory();
-loadSettings();
 loadLibrary();
 setInterval(refresh, 1000);
