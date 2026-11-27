@@ -80,6 +80,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "PLAYLIST_SONGS") {
+    loadPlaylistSongs(message.id)
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false, songs: [], message: "歌单歌曲没有读出来。" }));
+    return true;
+  }
+
   if (message.type === "SEARCH") {
     searchSongs(message.query)
       .then(sendResponse)
@@ -1338,6 +1345,23 @@ async function stopDeck() {
   } catch (err) {
     /* 没有正在播放的后台页。 */
   }
+}
+
+async function loadPlaylistSongs(id) {
+  if (!id) return { ok: false, songs: [], message: "没有选中歌单。" };
+  const login = await readLogin();
+  if (!login.loggedIn) return { ok: false, reason: "guest", songs: [], message: "请先扫码登录。" };
+  let page;
+  try {
+    page = await fetchSongPage(id, 0, 50);
+  } catch (err) {
+    return { ok: false, songs: [], message: "歌单歌曲没有读出来。" };
+  }
+  return {
+    ok: true,
+    songs: page.songs,
+    total: page.total || page.songs.length
+  };
 }
 
 async function playPlaylist(id, name) {

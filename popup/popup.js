@@ -134,7 +134,7 @@ async function refresh() {
     return;
   }
   if (!response || !response.tab) {
-    showEmpty("选择下面的歌单，就会在这里播放。", false);
+    showEmpty("展开下面的歌单，点一首歌就会在这里播放。", false);
     document.getElementById("open-music").hidden = true;
     return;
   }
@@ -160,7 +160,7 @@ async function sendCommand(command) {
       return;
     }
     if (response.reason === "no-tab") {
-      showEmpty("选择下面的歌单，就会在这里播放。", false);
+      showEmpty("展开下面的歌单，点一首歌就会在这里播放。", false);
       return;
     }
     if (response.reason === "no-control") {
@@ -221,7 +221,9 @@ async function runSearch(event) {
 }
 
 async function playResult(song) {
-  searchHintEl.textContent = "正在播放「" + (song.name || "这首歌") + "」…";
+  const label = song.name || "这首歌";
+  showStatus("正在播放「" + label + "」…");
+  searchHintEl.textContent = "正在播放「" + label + "」…";
   let response;
   try {
     response = await chrome.runtime.sendMessage({ type: "PLAY_SONG", song });
@@ -236,8 +238,12 @@ async function playResult(song) {
     searchHintEl.textContent = message;
     return;
   }
-  if (response.state) render(response.state);
-  searchHintEl.textContent = "正在播放「" + (song.name || "这首歌") + "」。";
+  if (response.state) {
+    usingLocal = Boolean(response.state.local);
+    render(response.state);
+  }
+  showStatus("正在播放「" + label + "」。", true);
+  searchHintEl.textContent = "正在播放「" + label + "」。";
 }
 
 const guestEl = document.getElementById("login-guest");
@@ -282,8 +288,95 @@ function showQr(response) {
   }
 }
 
+const playlistSongsCache = new Map();
+let expandedPlaylistId = "";
+
+function renderPlaylistSongs(host, songs) {
+  host.replaceChildren();
+  if (!songs.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint pl-songs-hint";
+    empty.textContent = "这个歌单里暂时没有歌曲。";
+    host.append(empty);
+    return;
+  }
+  const list = document.createElement("ul");
+  list.className = "pl-songs";
+  songs.forEach((song) => {
+    const songLi = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "result pl-song";
+    const title = document.createElement("strong");
+    title.textContent = song.name || "未知歌曲";
+    const artist = document.createElement("span");
+    artist.textContent = song.artist || "未知歌手";
+    button.append(title, artist);
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      playResult(song);
+    });
+    songLi.append(button);
+    list.append(songLi);
+  });
+  host.append(list);
+}
+
+async function togglePlaylist(item, row, panel, toggle) {
+  const id = String(item.id);
+  if (expandedPlaylistId === id) {
+    expandedPlaylistId = "";
+    panel.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    row.classList.remove("is-open");
+    return;
+  }
+  const previous = playlistsEl.querySelector(".playlist-row.is-open");
+  if (previous && previous !== row) {
+    previous.classList.remove("is-open");
+    const prevToggle = previous.querySelector(".playlist");
+    const prevPanel = previous.querySelector(".pl-panel");
+    if (prevToggle) prevToggle.setAttribute("aria-expanded", "false");
+    if (prevPanel) prevPanel.hidden = true;
+  }
+  expandedPlaylistId = id;
+  row.classList.add("is-open");
+  toggle.setAttribute("aria-expanded", "true");
+  panel.hidden = false;
+
+  if (playlistSongsCache.has(id)) {
+    renderPlaylistSongs(panel, playlistSongsCache.get(id));
+    return;
+  }
+
+  panel.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "hint pl-songs-hint";
+  loading.textContent = "正在读取歌曲…";
+  panel.append(loading);
+
+  let response;
+  try {
+    response = await chrome.runtime.sendMessage({ type: "PLAYLIST_SONGS", id: item.id });
+  } catch (err) {
+    if (expandedPlaylistId !== id) return;
+    loading.textContent = "歌单歌曲没有读出来。";
+    return;
+  }
+  if (expandedPlaylistId !== id) return;
+  if (!response || !response.ok) {
+    loading.textContent = (response && response.message) || "歌单歌曲没有读出来。";
+    return;
+  }
+  const songs = Array.isArray(response.songs) ? response.songs : [];
+  playlistSongsCache.set(id, songs);
+  renderPlaylistSongs(panel, songs);
+}
+
 function renderPlaylists(lists) {
   playlistsEl.replaceChildren();
+  playlistSongsCache.clear();
+  expandedPlaylistId = "";
   if (!lists.length) {
     const li = document.createElement("li");
     const hint = document.createElement("p");
@@ -295,10 +388,12 @@ function renderPlaylists(lists) {
   }
   lists.forEach((item) => {
     const li = document.createElement("li");
+    li.className = "playlist-row";
     const button = document.createElement("button");
     button.type = "button";
     button.className = "playlist";
     button.dataset.id = item.id;
+    button.setAttribute("aria-expanded", "false");
     if (item.cover) {
       const img = document.createElement("img");
       img.alt = "";
@@ -319,11 +414,17 @@ function renderPlaylists(lists) {
     const name = document.createElement("strong");
     name.textContent = item.name;
     const detail = document.createElement("span");
-    detail.textContent = item.count ? item.count + " 首" : "点击播放";
+    detail.textContent = item.count ? item.count + " 首 · 点击展开" : "点击展开";
     meta.append(name, detail);
-    button.append(meta);
-    button.addEventListener("click", () => playPlaylist(item));
-    li.append(button);
+    const chevron = document.createElement("span");
+    chevron.className = "pl-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    button.append(meta, chevron);
+    const panel = document.createElement("div");
+    panel.className = "pl-panel";
+    panel.hidden = true;
+    button.addEventListener("click", () => togglePlaylist(item, li, panel, button));
+    li.append(button, panel);
     playlistsEl.append(li);
   });
 }
@@ -372,7 +473,7 @@ async function loadLibrary() {
   }
   const lists = Array.isArray(response.lists) ? response.lists : [];
   document.getElementById("login-meta").textContent = lists.length
-    ? "共 " + lists.length + " 个歌单，点击即可播放"
+    ? "共 " + lists.length + " 个歌单，点名称展开，再点歌曲播放"
     : "";
   renderPlaylists(lists);
 }
@@ -399,28 +500,6 @@ async function openLogin(kind) {
     buttons.forEach((button) => {
       button.disabled = false;
     });
-  }
-}
-
-async function playPlaylist(item) {
-  showStatus("正在播放「" + item.name + "」…");
-  try {
-    const response = await chrome.runtime.sendMessage({
-      type: "PLAY_PLAYLIST",
-      id: item.id,
-      name: item.name
-    });
-    if (response && response.state) {
-      usingLocal = true;
-      render(response.state);
-    }
-    if (response && response.ok) {
-      showStatus("已开始播放「" + item.name + "」。", true);
-      return;
-    }
-    showStatus((response && response.message) || "没有开始播放，请再点一次这个歌单。");
-  } catch (err) {
-    showStatus("没有开始播放。");
   }
 }
 
