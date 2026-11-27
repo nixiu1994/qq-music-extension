@@ -314,9 +314,11 @@ button.text:hover { background: transparent; color: var(--green); }
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 220px;
+  max-height: 280px;
   overflow: auto;
 }
+
+.playlist-row { margin-bottom: 2px; }
 
 button.playlist {
   display: flex;
@@ -332,6 +334,8 @@ button.playlist {
 
 button.playlist:hover { background: #e7f6ef; }
 
+.playlist-row.is-open > button.playlist { background: #e7f6ef; }
+
 .playlist img,
 .playlist .pl-fallback {
   width: 36px;
@@ -343,15 +347,47 @@ button.playlist:hover { background: #e7f6ef; }
 }
 
 .playlist strong,
-.playlist span {
+.playlist .pl-meta > span {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.playlist span { color: var(--muted); font-size: 12px; font-weight: 400; }
-.playlist .pl-meta { min-width: 0; }
+.playlist .pl-meta > span { color: var(--muted); font-size: 12px; font-weight: 400; }
+.playlist .pl-meta { min-width: 0; flex: 1; }
+
+.pl-chevron {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-right: 2px solid #8a948f;
+  border-bottom: 2px solid #8a948f;
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+  margin-right: 6px;
+}
+
+.playlist-row.is-open .pl-chevron {
+  transform: rotate(45deg);
+  margin-top: -2px;
+}
+
+.pl-panel {
+  padding: 0 0 4px 12px;
+}
+
+.pl-songs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pl-songs-hint { margin: 4px 0 6px; }
+
+button.pl-song {
+  padding-left: 8px;
+}
 
 .search-form {
   display: flex;
