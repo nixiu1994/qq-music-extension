@@ -1,10 +1,7 @@
-/* 注入 https://y.qq.com/* ：控制真实播放器，并把状态写入 chrome.storage。 */
+/* 注入 https://y.qq.com/* ：控制真实播放器，并把当前播放状态写入 chrome.storage。 */
 (function () {
   const sel = (typeof globalThis !== "undefined" && globalThis.QQMusicSelectors) || {};
-  const HISTORY_LIMIT = 500;
-  const HISTORY_KEY = "history";
   const PLAYBACK_KEY = "playback";
-  const SETTINGS_KEY = "settings";
 
   let playerObserver = null;
   let playerObserverTarget = null;
@@ -12,11 +9,8 @@
   let readTimer = 0;
   let pollTimer = 0;
   let lastSnapshot = "";
-  let lastIdentity = "";
-  let lastMeta = "";
   let lastPlaying = false;
   let lastAudioAt = 0;
-  let historyQueue = Promise.resolve();
 
   function q(selector, root) {
     if (!selector) return null;
@@ -212,39 +206,6 @@
     }
   }
 
-  async function recordHistory(state) {
-    const data = await chrome.storage.local.get(HISTORY_KEY);
-    const history = Array.isArray(data[HISTORY_KEY]) ? data[HISTORY_KEY] : [];
-    const top = history[0];
-    if (top && top.title === state.title && top.artist === state.artist) return;
-    history.unshift({
-      title: state.title,
-      artist: state.artist || "",
-      album: state.album || "",
-      cover: state.cover || "",
-      playedAt: Date.now()
-    });
-    await chrome.storage.local.set({ [HISTORY_KEY]: history.slice(0, HISTORY_LIMIT) });
-  }
-
-  async function fillHistoryMeta(state) {
-    if (!state.album && !state.cover) return;
-    const data = await chrome.storage.local.get(HISTORY_KEY);
-    const history = Array.isArray(data[HISTORY_KEY]) ? data[HISTORY_KEY] : [];
-    const top = history[0];
-    if (!top || top.title !== state.title || top.artist !== state.artist) return;
-    let dirty = false;
-    if (state.album && top.album !== state.album) {
-      top.album = state.album;
-      dirty = true;
-    }
-    if (state.cover && top.cover !== state.cover) {
-      top.cover = state.cover;
-      dirty = true;
-    }
-    if (dirty) await chrome.storage.local.set({ [HISTORY_KEY]: history });
-  }
-
   function readAndPublish() {
     const state = readState();
     const key = snapshotKey(state);
@@ -253,20 +214,8 @@
     lastPlaying = state.playing;
     if (!state.title && !state.playing) return;
 
-    const identity = state.title + "\n" + state.artist;
-    const changed = Boolean(state.title) && identity !== lastIdentity;
-    if (state.title) lastIdentity = identity;
-    const meta = (state.album || "") + "\n" + (state.cover || "");
-
     const pendingWrite = chrome.storage.local.set({ [PLAYBACK_KEY]: state });
     if (pendingWrite && typeof pendingWrite.catch === "function") pendingWrite.catch(() => {});
-    if (changed) {
-      lastMeta = meta;
-      historyQueue = historyQueue.then(() => recordHistory(state)).catch(() => {});
-    } else if (meta !== lastMeta) {
-      lastMeta = meta;
-      historyQueue = historyQueue.then(() => fillHistoryMeta(state)).catch(() => {});
-    }
     notify(state);
   }
 
@@ -432,21 +381,6 @@
     return { ok: true };
   }
 
-  function applyDeclutter(settings) {
-    const on = Boolean(settings && settings.declutter);
-    document.documentElement.classList.toggle(sel.declutterClass || "qqm-declutter", on);
-  }
-
-  function loadSettings() {
-    chrome.storage.sync.get(SETTINGS_KEY).then((data) => {
-      applyDeclutter(data[SETTINGS_KEY]);
-    }).catch(() => {});
-  }
-
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "sync" && changes[SETTINGS_KEY]) applyDeclutter(changes[SETTINGS_KEY].newValue);
-  });
-
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message.type !== "string") return;
     try {
@@ -469,7 +403,6 @@
 
   function start() {
     try {
-      loadSettings();
       bindPlayerObserver();
       bindAudio();
       readAndPublish();

@@ -353,8 +353,15 @@ button.playlist:hover { background: #e7f6ef; }
 .playlist span { color: var(--muted); font-size: 12px; font-weight: 400; }
 .playlist .pl-meta { min-width: 0; }
 
+.search-form {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 input[type="search"] {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 7px 8px;
@@ -362,36 +369,35 @@ input[type="search"] {
   color: var(--ink);
 }
 
-#history {
+#results {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 160px;
+  max-height: 180px;
   overflow: auto;
 }
 
-#history li {
-  padding: 7px 0;
-  border-top: 1px solid var(--line);
+button.result {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 7px 4px;
 }
 
-#history li:first-child { border-top: 0; }
+button.result:hover { background: #e7f6ef; }
 
-#history strong, #history span {
+button.result strong,
+button.result span {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-#history span { color: var(--muted); font-size: 12px; }
-
-.switch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-}
+button.result span { color: var(--muted); font-size: 12px; font-weight: 400; }
 
 footer {
   padding: 4px 14px 12px;

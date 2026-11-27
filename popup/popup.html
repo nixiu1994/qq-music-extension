@@ -85,20 +85,14 @@
       </div>
     </section>
 
-    <section class="block">
-      <h2>听歌历史</h2>
-      <input id="search" type="search" placeholder="搜索歌名、歌手或专辑" autocomplete="off">
-      <p id="history-count" class="hint"></p>
-      <ul id="history"></ul>
-    </section>
-
-    <section class="block">
-      <h2>设置</h2>
-      <label class="switch">
-        <input id="declutter" type="checkbox">
-        <span>界面精简</span>
-      </label>
-      <p class="hint">隐藏推广横幅、活动位、下载客户端和反馈入口。默认关闭，不影响播放器。</p>
+    <section class="block" id="search-block">
+      <h2>搜索</h2>
+      <form id="search-form" class="search-form">
+        <input id="search" type="search" placeholder="歌名或歌手" autocomplete="off" maxlength="80">
+        <button type="submit">搜索</button>
+      </form>
+      <p id="search-hint" class="hint">输入关键字后点搜索，再点一首歌就会播放。</p>
+      <ul id="results"></ul>
     </section>
   </main>
 
