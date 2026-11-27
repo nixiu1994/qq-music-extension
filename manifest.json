@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "QQ音乐网页增强助手",
+  "version": "1.1.0",
+  "description": "在任意标签页用快捷键控制 QQ 音乐网页版，并查看正在播放的歌曲、精简页面、导出列表和检索本地听歌历史。",
+  "permissions": ["storage", "tabs", "commands"],
+  "host_permissions": ["https://y.qq.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "QQ音乐网页增强助手",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://y.qq.com/*"],
+      "js": ["selectors.js", "content.js"],
+      "css": ["styles/custom.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "play-pause": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Space",
+        "mac": "Command+Shift+Space"
+      },
+      "description": "播放或暂停"
+    },
+    "prev-track": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Left",
+        "mac": "Command+Shift+Left"
+      },
+      "description": "上一首"
+    },
+    "next-track": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Right",
+        "mac": "Command+Shift+Right"
+      },
+      "description": "下一首"
+    }
+  }
+}

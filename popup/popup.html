@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QQ音乐网页增强助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <h1>QQ音乐</h1>
+        <p class="brand-sub">网页增强助手</p>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section id="empty" class="empty" hidden>
+      <p id="empty-text">还没有打开 QQ 音乐。</p>
+      <button id="open-music" type="button">打开 QQ 音乐</button>
+      <button id="open-player" type="button" class="ghost" hidden>打开播放器</button>
+    </section>
+
+    <section id="player" hidden>
+      <div class="now">
+        <div class="cover-wrap">
+          <img id="cover" alt="" hidden>
+          <div id="cover-fallback" class="cover-fallback" aria-hidden="true"></div>
+        </div>
+        <div class="meta">
+          <p id="title" class="title">尚未开始播放</p>
+          <p id="artist" class="artist"> </p>
+          <p id="album" class="album"></p>
+        </div>
+      </div>
+      <div class="progress">
+        <div class="bar" aria-hidden="true"><span id="bar"></span></div>
+        <div class="times">
+          <span id="current">0:00</span>
+          <span id="duration">0:00</span>
+        </div>
+      </div>
+      <div class="controls">
+        <button id="prev" type="button" aria-label="上一首">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zM19.5 6.8v10.4L9.5 12z"/></svg>
+        </button>
+        <button id="toggle" type="button" class="main" aria-label="播放">
+          <svg id="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
+          <svg id="icon-pause" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+        </button>
+        <button id="next" type="button" aria-label="下一首">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6h2v12h-2zM4.5 6.8L14.5 12 4.5 17.2z"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <p id="status" class="status" role="status"></p>
+
+    <section class="block">
+      <h2>导出列表</h2>
+      <p class="hint">导出当前播放队列；队列为空时改为导出页面上的歌单。</p>
+      <div class="row">
+        <button type="button" data-format="json">JSON</button>
+        <button type="button" data-format="csv">CSV</button>
+        <button type="button" data-format="txt">纯文本</button>
+      </div>
+    </section>
+
+    <section class="block">
+      <h2>听歌历史</h2>
+      <input id="search" type="search" placeholder="搜索歌名、歌手或专辑" autocomplete="off">
+      <p id="history-count" class="hint"></p>
+      <ul id="history"></ul>
+    </section>
+
+    <section class="block">
+      <h2>设置</h2>
+      <label class="switch">
+        <input id="declutter" type="checkbox">
+        <span>界面精简</span>
+      </label>
+      <p class="hint">隐藏推广横幅、活动位、下载客户端和反馈入口。默认关闭，不影响播放器。</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>播放/暂停 Ctrl+Shift+Space（Mac 为 Command）</p>
+    <p>上一首/下一首 Ctrl+Shift+←/→，可在扩展快捷键页修改</p>
+  </footer>
+  <script src="popup.js"></script>
+</body>
+</html>

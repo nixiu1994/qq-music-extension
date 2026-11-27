@@ -1,0 +1,12 @@
+/* 界面精简默认关闭。仅当页面根节点带 qqm-declutter 时生效。
+ * 不隐藏 .mod_player、播放控制和 .btn_bottom_player。 */
+
+html.qqm-declutter .recommend_banner,
+html.qqm-declutter .mod_event,
+html.qqm-declutter .footer_download,
+html.qqm-declutter .client_privilege,
+html.qqm-declutter .btn_bottom_feedback,
+html.qqm-declutter .btn_bottom_report,
+html.qqm-declutter .player_login__guide {
+  display: none !important;
+}
