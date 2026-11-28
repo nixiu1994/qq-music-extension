@@ -66,7 +66,12 @@
     <section class="block" id="library">
       <div class="block-head">
         <h2>我的歌单</h2>
-        <button id="logout" type="button" class="text" hidden>退出</button>
+        <div class="block-actions">
+          <button id="playlist-refresh" type="button" class="icon-btn" aria-label="刷新歌单" title="刷新歌单" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.1A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg>
+          </button>
+          <button id="logout" type="button" class="text" hidden>退出</button>
+        </div>
       </div>
       <div id="login-guest">
         <p class="hint">二维码显示在这里。用手机 QQ 或微信扫码，确认后会直接回到歌单。</p>
