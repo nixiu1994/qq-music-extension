@@ -429,7 +429,10 @@ button.pl-song {
   display: flex;
   gap: 8px;
   margin-bottom: 8px;
+  align-items: center;
 }
+
+.search-form .ghost { margin-left: 0; flex: none; }
 
 input[type="search"] {
   flex: 1;
