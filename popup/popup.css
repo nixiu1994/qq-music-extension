@@ -319,14 +319,43 @@ h2 { margin: 0 0 6px; font-size: 13px; }
 
 .block-head h2 { margin: 0 0 6px; }
 
+.block-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 6px;
+}
+
 button.text {
   background: transparent;
   color: var(--green-deep);
-  padding: 0 0 6px;
+  padding: 0;
   border-radius: 0;
 }
 
 button.text:hover { background: transparent; color: var(--green); }
+
+button.icon-btn {
+  background: transparent;
+  color: var(--green-deep);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+button.icon-btn:hover { background: #e7f6ef; color: var(--green); }
+
+button.icon-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+button.icon-btn:disabled { opacity: 0.55; }
 
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .row .ghost { margin-left: 0; }

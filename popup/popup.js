@@ -319,8 +319,10 @@ const userEl = document.getElementById("login-user");
 const qrEl = document.getElementById("login-qr");
 const playlistsEl = document.getElementById("playlists");
 const logoutEl = document.getElementById("logout");
+const playlistRefreshEl = document.getElementById("playlist-refresh");
 let qrTimer = 0;
 let loginBusy = false;
+let playlistRefreshBusy = false;
 const guestHint = "二维码显示在这里。用手机 QQ 或微信扫码，确认后会直接回到歌单。";
 
 function hideQr() {
@@ -336,6 +338,7 @@ function showGuest() {
   guestEl.hidden = false;
   userEl.hidden = true;
   logoutEl.hidden = true;
+  playlistRefreshEl.hidden = true;
   playlistsEl.replaceChildren();
   const hint = guestEl.querySelector(".hint");
   if (hint && !loginBusy && hint.textContent.indexOf("正在获取") === 0) hint.textContent = guestHint;
@@ -345,6 +348,7 @@ function showQr(response) {
   guestEl.hidden = true;
   userEl.hidden = true;
   logoutEl.hidden = true;
+  playlistRefreshEl.hidden = true;
   qrEl.hidden = false;
   if (response && response.image) document.getElementById("qr-image").src = response.image;
   if (response && response.message) document.getElementById("qr-text").textContent = response.message;
@@ -379,6 +383,39 @@ function renderPlaylistSongs(host, songs, playlist) {
   host.append(list);
 }
 
+async function loadPlaylistSongs(item, panel, options) {
+  const id = String(item.id);
+  const force = Boolean(options && options.force);
+  if (!force && playlistSongsCache.has(id)) {
+    renderPlaylistSongs(panel, playlistSongsCache.get(id), item);
+    return true;
+  }
+
+  panel.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "hint pl-songs-hint";
+  loading.textContent = "正在读取歌曲…";
+  panel.append(loading);
+
+  let response;
+  try {
+    response = await chrome.runtime.sendMessage({ type: "PLAYLIST_SONGS", id: item.id });
+  } catch (err) {
+    if (expandedPlaylistId !== id) return false;
+    loading.textContent = "歌单歌曲没有读出来。";
+    return false;
+  }
+  if (expandedPlaylistId !== id) return false;
+  if (!response || !response.ok) {
+    loading.textContent = (response && response.message) || "歌单歌曲没有读出来。";
+    return false;
+  }
+  const songs = Array.isArray(response.songs) ? response.songs : [];
+  playlistSongsCache.set(id, songs);
+  renderPlaylistSongs(panel, songs, item);
+  return true;
+}
+
 async function togglePlaylist(item, row, panel, toggle) {
   const id = String(item.id);
   if (expandedPlaylistId === id) {
@@ -400,34 +437,7 @@ async function togglePlaylist(item, row, panel, toggle) {
   row.classList.add("is-open");
   toggle.setAttribute("aria-expanded", "true");
   panel.hidden = false;
-
-  if (playlistSongsCache.has(id)) {
-    renderPlaylistSongs(panel, playlistSongsCache.get(id), item);
-    return;
-  }
-
-  panel.replaceChildren();
-  const loading = document.createElement("p");
-  loading.className = "hint pl-songs-hint";
-  loading.textContent = "正在读取歌曲…";
-  panel.append(loading);
-
-  let response;
-  try {
-    response = await chrome.runtime.sendMessage({ type: "PLAYLIST_SONGS", id: item.id });
-  } catch (err) {
-    if (expandedPlaylistId !== id) return;
-    loading.textContent = "歌单歌曲没有读出来。";
-    return;
-  }
-  if (expandedPlaylistId !== id) return;
-  if (!response || !response.ok) {
-    loading.textContent = (response && response.message) || "歌单歌曲没有读出来。";
-    return;
-  }
-  const songs = Array.isArray(response.songs) ? response.songs : [];
-  playlistSongsCache.set(id, songs);
-  renderPlaylistSongs(panel, songs, item);
+  await loadPlaylistSongs(item, panel);
 }
 
 function renderPlaylists(lists) {
@@ -486,6 +496,78 @@ function renderPlaylists(lists) {
   });
 }
 
+function setPlaylistMeta(lists) {
+  document.getElementById("login-meta").textContent = lists.length
+    ? "共 " + lists.length + " 个歌单，点名称展开，再点歌曲播放"
+    : "";
+}
+
+async function reopenPlaylist(lists, keepId) {
+  if (!keepId) return;
+  const item = lists.find((entry) => String(entry.id) === keepId);
+  if (!item) return;
+  let row = null;
+  playlistsEl.querySelectorAll("button.playlist").forEach((button) => {
+    if (!row && button.dataset.id === keepId) row = button;
+  });
+  if (!row) return;
+  const li = row.closest(".playlist-row");
+  const panel = li && li.querySelector(".pl-panel");
+  if (!li || !panel) return;
+  expandedPlaylistId = keepId;
+  li.classList.add("is-open");
+  row.setAttribute("aria-expanded", "true");
+  panel.hidden = false;
+  await loadPlaylistSongs(item, panel, { force: true });
+}
+
+async function applyPlaylistsResponse(response, options) {
+  const keepId = options && options.keepId ? String(options.keepId) : "";
+  if (!response || response.reason === "guest") {
+    showGuest();
+    return false;
+  }
+  if (!response.ok) {
+    document.getElementById("login-meta").textContent = "登录态还不能读取歌单，请重新扫码。";
+    playlistsEl.replaceChildren();
+    return false;
+  }
+  const lists = Array.isArray(response.lists) ? response.lists : [];
+  setPlaylistMeta(lists);
+  renderPlaylists(lists);
+  if (keepId) await reopenPlaylist(lists, keepId);
+  return true;
+}
+
+async function refreshPlaylists() {
+  if (playlistRefreshBusy || playlistRefreshEl.hidden) return;
+  playlistRefreshBusy = true;
+  playlistRefreshEl.disabled = true;
+  const keepId = expandedPlaylistId;
+  const metaEl = document.getElementById("login-meta");
+  metaEl.textContent = "正在刷新歌单…";
+  let response;
+  try {
+    response = await chrome.runtime.sendMessage({ type: "PLAYLISTS" });
+  } catch (err) {
+    metaEl.textContent = "刷新失败，请稍后再试。";
+    showStatus("刷新失败，请稍后再试。");
+    playlistRefreshBusy = false;
+    playlistRefreshEl.disabled = false;
+    return;
+  }
+  if (!response) {
+    metaEl.textContent = "刷新失败，请稍后再试。";
+    showStatus("刷新失败，请稍后再试。");
+    playlistRefreshBusy = false;
+    playlistRefreshEl.disabled = false;
+    return;
+  }
+  await applyPlaylistsResponse(response, { keepId });
+  playlistRefreshBusy = false;
+  playlistRefreshEl.disabled = false;
+}
+
 async function loadLibrary() {
   let login;
   try {
@@ -510,6 +592,7 @@ async function loadLibrary() {
   guestEl.hidden = true;
   userEl.hidden = false;
   logoutEl.hidden = false;
+  playlistRefreshEl.hidden = false;
   document.getElementById("login-meta").textContent = "正在读取歌单…";
   let response;
   try {
@@ -519,20 +602,7 @@ async function loadLibrary() {
     playlistsEl.replaceChildren();
     return;
   }
-  if (!response || response.reason === "guest") {
-    showGuest();
-    return;
-  }
-  if (!response.ok) {
-    document.getElementById("login-meta").textContent = "登录态还不能读取歌单，请重新扫码。";
-    playlistsEl.replaceChildren();
-    return;
-  }
-  const lists = Array.isArray(response.lists) ? response.lists : [];
-  document.getElementById("login-meta").textContent = lists.length
-    ? "共 " + lists.length + " 个歌单，点名称展开，再点歌曲播放"
-    : "";
-  renderPlaylists(lists);
+  await applyPlaylistsResponse(response);
 }
 
 async function openLogin(kind) {
@@ -562,6 +632,9 @@ async function openLogin(kind) {
 
 document.getElementById("login-qq").addEventListener("click", () => openLogin("qq"));
 document.getElementById("login-wx").addEventListener("click", () => openLogin("weixin"));
+playlistRefreshEl.addEventListener("click", () => {
+  refreshPlaylists();
+});
 document.getElementById("qr-cancel").addEventListener("click", async () => {
   try {
     await chrome.runtime.sendMessage({ type: "LOGIN_CANCEL" });
