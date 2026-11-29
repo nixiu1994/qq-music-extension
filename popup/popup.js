@@ -8,6 +8,7 @@ const searchEl = document.getElementById("search");
 const resultsEl = document.getElementById("results");
 const searchHintEl = document.getElementById("search-hint");
 const coverEl = document.getElementById("cover");
+const SEARCH_HINT_INITIAL = "输入关键字后点搜索，再点一首歌就会播放。";
 
 let targetTabId = null;
 let usingLocal = false;
@@ -243,6 +244,15 @@ async function favoriteSong(song) {
   showStatus((response && response.message) || "收藏没有完成。");
 }
 
+function clearSearch(event) {
+  if (event) event.preventDefault();
+  searchToken += 1;
+  searchEl.value = "";
+  searchResults = [];
+  renderResults();
+  searchHintEl.textContent = SEARCH_HINT_INITIAL;
+}
+
 async function runSearch(event) {
   if (event) event.preventDefault();
   const query = searchEl.value.trim();
@@ -250,7 +260,7 @@ async function runSearch(event) {
   if (!query) {
     searchResults = [];
     renderResults();
-    searchHintEl.textContent = "输入关键字后点搜索，再点一首歌就会播放。";
+    searchHintEl.textContent = SEARCH_HINT_INITIAL;
     return;
   }
   searchHintEl.textContent = "正在搜索…";
@@ -623,6 +633,7 @@ document.getElementById("toggle").addEventListener("click", () => sendCommand("p
 document.getElementById("mode").addEventListener("click", () => sendCommand("cycle-mode"));
 document.getElementById("favorite").addEventListener("click", () => favoriteSong(currentSong));
 document.getElementById("search-form").addEventListener("submit", runSearch);
+document.getElementById("search-clear").addEventListener("click", clearSearch);
 
 coverEl.addEventListener("error", () => {
   coverEl.hidden = true;
