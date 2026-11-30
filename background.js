@@ -888,9 +888,28 @@ const deckReady = modeReady.then(() => chrome.storage.session.get("deck")).then(
   deck.playing = false;
 }).catch(() => {});
 
+function sourcePlaylistIdOf(target) {
+  if (!target || typeof target !== "object") return "";
+  if (target.sourcePlaylistId) return String(target.sourcePlaylistId);
+  const id = String(target.playlistId || "");
+  const colon = id.indexOf(":");
+  if (colon <= 0) return "";
+  const prefix = id.slice(0, colon);
+  if (/^\d+$/.test(prefix)) return prefix;
+  return "";
+}
+
+function isLikedDeck(target) {
+  if (!target) return false;
+  if (sourcePlaylistIdOf(target) === "201") return true;
+  const name = String(target.playlistName || "");
+  return name === "我喜欢" || name.indexOf("我喜欢") !== -1;
+}
+
 function persistDeck() {
   const slim = deck ? {
     playlistId: deck.playlistId,
+    sourcePlaylistId: sourcePlaylistIdOf(deck),
     playlistName: deck.playlistName || "",
     songs: deck.songs,
     index: deck.index,
@@ -911,6 +930,7 @@ function deckState() {
   if (!song) return null;
   const duration = deck.duration || song.duration || 0;
   const currentTime = deck.currentTime || 0;
+  const sourcePlaylistId = sourcePlaylistIdOf(deck);
   return {
     local: true,
     hasPlayer: true,
@@ -920,6 +940,9 @@ function deckState() {
     cover: song.cover || "",
     mid: song.mid || "",
     id: song.id || 0,
+    playlistId: sourcePlaylistId,
+    playlistName: deck.playlistName || "",
+    liked: isLikedDeck(deck),
     playing: Boolean(deck.playing),
     currentTime,
     duration,
@@ -1379,6 +1402,7 @@ async function playSearchSong(raw, options) {
 
   deck = {
     playlistId,
+    sourcePlaylistId: sourceId,
     playlistName,
     songs,
     index,
@@ -1672,9 +1696,11 @@ async function playPlaylist(id, name) {
     return { ok: false, reason: "error", message: "歌单没有读到，请再点一次。" };
   }
   if (!page.songs.length) return { ok: false, reason: "empty", message: "这个歌单里没有可以播放的歌曲。" };
-  const playlistId = String(id) + ":" + Date.now();
+  const sourceId = String(id);
+  const playlistId = sourceId + ":" + Date.now();
   deck = {
     playlistId,
+    sourcePlaylistId: sourceId,
     playlistName: name || "",
     songs: page.songs,
     index: 0,
