@@ -20,6 +20,73 @@ let seekRatio = 0;
 let knownDuration = 0;
 let currentSong = null;
 let favoriteBusy = false;
+const favoritedKeys = new Set();
+
+const HEART_OUTLINE =
+  '<svg class="icon-heart-outline" viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" ' +
+  'd="M12 20.5s-7.2-4.6-9.5-9.1C.4 7.5 2.1 3.8 5.8 3.2c1.9-.3 3.8.6 5 2.1 1.2-1.5 3.1-2.4 5-2.1 3.7.6 5.4 4.3 3.3 8.2-2.3 4.5-9.5 9.1-9.5 9.1z"/>' +
+  "</svg>";
+const HEART_FILL =
+  '<svg class="icon-heart-fill" viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>' +
+  "</svg>";
+
+function songFavoriteKey(song) {
+  if (!song || typeof song !== "object") return "";
+  if (song.mid) return "mid:" + String(song.mid);
+  if (song.id) return "id:" + String(song.id);
+  const name = String(song.name || song.title || "").trim();
+  if (!name) return "";
+  return "name:" + name + "|" + String(song.artist || "").trim();
+}
+
+function isSongFavorited(song) {
+  const key = songFavoriteKey(song);
+  return Boolean(key) && favoritedKeys.has(key);
+}
+
+function rememberFavorite(song, liked) {
+  const key = songFavoriteKey(song);
+  if (!key) return;
+  if (liked) favoritedKeys.add(key);
+  else favoritedKeys.delete(key);
+  if (song && song.mid) {
+    const midKey = "mid:" + String(song.mid);
+    if (liked) favoritedKeys.add(midKey);
+    else favoritedKeys.delete(midKey);
+  }
+  if (song && song.id) {
+    const idKey = "id:" + String(song.id);
+    if (liked) favoritedKeys.add(idKey);
+    else favoritedKeys.delete(idKey);
+  }
+}
+
+function paintFavoriteButton(button, song) {
+  if (!button) return;
+  const liked = isSongFavorited(song);
+  const label = song && (song.name || song.title) ? String(song.name || song.title) : "这首歌";
+  button.classList.toggle("is-liked", liked);
+  button.setAttribute("aria-pressed", liked ? "true" : "false");
+  button.setAttribute("aria-label", liked ? "取消收藏「" + label + "」" : "收藏「" + label + "」");
+  button.title = liked ? "取消收藏" : "收藏";
+  if (song) button.dataset.favKey = songFavoriteKey(song);
+}
+
+function syncFavoriteButtons() {
+  paintFavoriteButton(document.getElementById("favorite"), currentSong);
+  document.querySelectorAll(".fav-mini").forEach((button) => {
+    const key = button.dataset.favKey || "";
+    const liked = Boolean(key) && favoritedKeys.has(key);
+    button.classList.toggle("is-liked", liked);
+    button.setAttribute("aria-pressed", liked ? "true" : "false");
+    const labelMatch = (button.getAttribute("aria-label") || "").match(/「([^」]+)」/);
+    const label = labelMatch ? labelMatch[1] : "这首歌";
+    button.setAttribute("aria-label", liked ? "取消收藏「" + label + "」" : "收藏「" + label + "」");
+    button.title = liked ? "取消收藏" : "收藏";
+  });
+}
 
 function formatTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -83,6 +150,8 @@ function render(state) {
     coverEl.removeAttribute("src");
     document.getElementById("cover-fallback").hidden = false;
   }
+
+  paintFavoriteButton(document.getElementById("favorite"), currentSong);
 }
 
 function paintProgress(ratio, seconds) {
@@ -186,7 +255,7 @@ async function sendCommand(command) {
   }
 }
 
-function appendSongRow(host, song, playableClass, queue) {
+function appendSongRow(host, song, playableClass, queue, options) {
   const li = document.createElement("li");
   li.className = "song-row";
   const button = document.createElement("button");
@@ -201,11 +270,12 @@ function appendSongRow(host, song, playableClass, queue) {
     event.stopPropagation();
     playResult(song, queue || null);
   });
+  if (options && options.liked) rememberFavorite(song, true);
   const fav = document.createElement("button");
   fav.type = "button";
   fav.className = "fav-mini";
-  fav.textContent = "收藏";
-  fav.setAttribute("aria-label", "收藏「" + (song.name || "这首歌") + "」");
+  fav.innerHTML = HEART_OUTLINE + HEART_FILL;
+  paintFavoriteButton(fav, song);
   fav.addEventListener("click", (event) => {
     event.stopPropagation();
     favoriteSong(song);
@@ -226,22 +296,35 @@ async function favoriteSong(song) {
     showStatus("还没有可收藏的歌曲。");
     return;
   }
+  const remove = isSongFavorited(target);
   favoriteBusy = true;
-  showStatus("正在收藏…");
+  showStatus(remove ? "正在取消收藏…" : "正在收藏…");
   let response;
   try {
-    response = await chrome.runtime.sendMessage({ type: "FAVORITE_SONG", song: target });
+    response = await chrome.runtime.sendMessage({
+      type: "FAVORITE_SONG",
+      song: target,
+      remove
+    });
   } catch (err) {
-    showStatus("收藏没有完成。");
+    showStatus(remove ? "取消收藏没有完成。" : "收藏没有完成。");
     favoriteBusy = false;
     return;
   }
   favoriteBusy = false;
   if (response && response.ok) {
-    showStatus(response.message || "已收藏。", true);
+    const liked = response.liked != null ? Boolean(response.liked) : !remove;
+    rememberFavorite({
+      mid: (response.mid || target.mid || ""),
+      id: response.id || target.id || 0,
+      name: target.name || target.title || "",
+      artist: target.artist || ""
+    }, liked);
+    syncFavoriteButtons();
+    showStatus(response.message || (liked ? "已收藏。" : "已取消收藏。"), true);
     return;
   }
-  showStatus((response && response.message) || "收藏没有完成。");
+  showStatus((response && response.message) || (remove ? "取消收藏没有完成。" : "收藏没有完成。"));
 }
 
 function clearSearch(event) {
@@ -363,6 +446,13 @@ function showQr(response) {
 const playlistSongsCache = new Map();
 let expandedPlaylistId = "";
 
+function isLikedPlaylist(playlist) {
+  if (!playlist) return false;
+  if (String(playlist.id) === "201") return true;
+  const name = String(playlist.name || "");
+  return name === "我喜欢" || name.indexOf("我喜欢") !== -1;
+}
+
 function renderPlaylistSongs(host, songs, playlist) {
   host.replaceChildren();
   if (!songs.length) {
@@ -377,9 +467,10 @@ function renderPlaylistSongs(host, songs, playlist) {
     playlistId: playlist && playlist.id ? String(playlist.id) : "",
     playlistName: playlist && playlist.name ? String(playlist.name) : ""
   };
+  const liked = isLikedPlaylist(playlist);
   const list = document.createElement("ul");
   list.className = "pl-songs";
-  songs.forEach((song) => appendSongRow(list, song, "result pl-song", queue));
+  songs.forEach((song) => appendSongRow(list, song, "result pl-song", queue, { liked }));
   host.append(list);
 }
 

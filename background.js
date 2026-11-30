@@ -106,9 +106,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === "FAVORITE_SONG") {
-    favoriteSong(message.song)
+    favoriteSong(message.song, { remove: Boolean(message.remove) })
       .then(sendResponse)
-      .catch(() => sendResponse({ ok: false, message: "收藏没有完成。" }));
+      .catch(() => sendResponse({
+        ok: false,
+        message: message.remove ? "取消收藏没有完成。" : "收藏没有完成。"
+      }));
     return true;
   }
 });
@@ -1116,7 +1119,7 @@ async function resolveSongIdentity(raw) {
   }
 }
 
-async function addToLiked(songId, songType) {
+async function writeLiked(songId, songType, method) {
   const param = {
     dirId: 201,
     v_songInfo: [{ songId: Number(songId), songType: Number(songType) || 0 }]
@@ -1124,7 +1127,7 @@ async function addToLiked(songId, songType) {
   const payload = {
     req_0: {
       module: "music.musicasset.PlaylistDetailWrite",
-      method: "AddSonglist",
+      method: method,
       param
     }
   };
@@ -1146,31 +1149,73 @@ async function addToLiked(songId, songType) {
   return { ok: false, block };
 }
 
-async function favoriteSong(raw) {
+function addToLiked(songId, songType) {
+  return writeLiked(songId, songType, "AddSonglist");
+}
+
+function removeFromLiked(songId, songType) {
+  return writeLiked(songId, songType, "DelSonglist");
+}
+
+async function favoriteSong(raw, options) {
+  const remove = Boolean(options && options.remove);
   const login = await readLogin();
   if (!login.loggedIn) {
-    return { ok: false, reason: "guest", message: "请先扫码登录后再收藏。" };
+    return {
+      ok: false,
+      reason: "guest",
+      liked: !remove,
+      message: remove ? "请先扫码登录后再取消收藏。" : "请先扫码登录后再收藏。"
+    };
   }
   let source = raw;
   if ((!raw || !raw.mid) && deck && deck.songs && deck.songs[deck.index]) {
     source = Object.assign({}, deck.songs[deck.index], raw || {});
   }
   const identity = await resolveSongIdentity(source);
-  if (!identity) return { ok: false, message: "找不到这首歌，无法收藏。" };
+  if (!identity) {
+    return {
+      ok: false,
+      liked: !remove,
+      message: remove ? "找不到这首歌，无法取消收藏。" : "找不到这首歌，无法收藏。"
+    };
+  }
   let result;
   try {
-    result = await addToLiked(identity.songId, identity.songType);
+    result = remove
+      ? await removeFromLiked(identity.songId, identity.songType)
+      : await addToLiked(identity.songId, identity.songType);
   } catch (err) {
-    return { ok: false, message: "收藏没有完成。" };
+    return {
+      ok: false,
+      liked: !remove,
+      message: remove ? "取消收藏没有完成。" : "收藏没有完成。"
+    };
   }
   if (!result.ok) {
     const code = result.block && Number(result.block.code);
     if (code === 1000 || code === 301) {
-      return { ok: false, reason: "guest", message: "登录态失效，请重新扫码后再收藏。" };
+      return {
+        ok: false,
+        reason: "guest",
+        liked: !remove,
+        message: remove ? "登录态失效，请重新扫码后再取消收藏。" : "登录态失效，请重新扫码后再收藏。"
+      };
     }
-    return { ok: false, message: "收藏没有完成。" };
+    return {
+      ok: false,
+      liked: !remove,
+      message: remove ? "取消收藏没有完成。" : "收藏没有完成。"
+    };
   }
-  return { ok: true, message: "已收藏「" + (identity.name || "这首歌") + "」。" };
+  const label = identity.name || "这首歌";
+  return {
+    ok: true,
+    liked: !remove,
+    mid: identity.mid || "",
+    id: identity.songId || 0,
+    message: remove ? "已取消收藏「" + label + "」。" : "已收藏「" + label + "」。"
+  };
 }
 
 function songFrom(item) {
