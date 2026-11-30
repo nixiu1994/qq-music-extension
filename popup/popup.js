@@ -21,6 +21,8 @@ let knownDuration = 0;
 let currentSong = null;
 let favoriteBusy = false;
 const favoritedKeys = new Set();
+const unfavoritedKeys = new Set();
+let lastFavoriteTrackKey = "";
 
 const HEART_OUTLINE =
   '<svg class="icon-heart-outline" viewBox="0 0 24 24" aria-hidden="true">' +
@@ -49,18 +51,53 @@ function isSongFavorited(song) {
 function rememberFavorite(song, liked) {
   const key = songFavoriteKey(song);
   if (!key) return;
-  if (liked) favoritedKeys.add(key);
-  else favoritedKeys.delete(key);
+  if (liked) {
+    favoritedKeys.add(key);
+    unfavoritedKeys.delete(key);
+  } else {
+    favoritedKeys.delete(key);
+    unfavoritedKeys.add(key);
+  }
   if (song && song.mid) {
     const midKey = "mid:" + String(song.mid);
-    if (liked) favoritedKeys.add(midKey);
-    else favoritedKeys.delete(midKey);
+    if (liked) {
+      favoritedKeys.add(midKey);
+      unfavoritedKeys.delete(midKey);
+    } else {
+      favoritedKeys.delete(midKey);
+      unfavoritedKeys.add(midKey);
+    }
   }
   if (song && song.id) {
     const idKey = "id:" + String(song.id);
-    if (liked) favoritedKeys.add(idKey);
-    else favoritedKeys.delete(idKey);
+    if (liked) {
+      favoritedKeys.add(idKey);
+      unfavoritedKeys.delete(idKey);
+    } else {
+      favoritedKeys.delete(idKey);
+      unfavoritedKeys.add(idKey);
+    }
   }
+}
+
+function isLikedPlayback(state) {
+  if (!state) return false;
+  if (state.liked) return true;
+  return isLikedPlaylist({
+    id: state.playlistId,
+    name: state.playlistName
+  });
+}
+
+function syncFavoriteOnTrackChange(state) {
+  if (!currentSong) return;
+  const key = songFavoriteKey(currentSong);
+  if (!key || key === lastFavoriteTrackKey) return;
+  lastFavoriteTrackKey = key;
+  if (isSongFavorited(currentSong)) return;
+  if (unfavoritedKeys.has(key)) return;
+  if (currentSong.mid && unfavoritedKeys.has("mid:" + String(currentSong.mid))) return;
+  if (isLikedPlayback(state)) rememberFavorite(currentSong, true);
 }
 
 function paintFavoriteButton(button, song) {
@@ -127,6 +164,8 @@ function render(state) {
       cover: state.cover || ""
     };
   }
+
+  syncFavoriteOnTrackChange(state);
 
   knownDuration = Number(state.duration) || 0;
   if (!seeking) {
