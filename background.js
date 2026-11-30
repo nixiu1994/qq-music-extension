@@ -327,6 +327,16 @@ async function ensureOffscreen() {
       reasons: ["AUDIO_PLAYBACK", "WORKERS"],
       justification: "在助手内播放歌曲，并在弹窗关闭后继续查询扫码结果"
     });
+    await volumeReady;
+    try {
+      await chrome.runtime.sendMessage({
+        type: "OFFSCREEN_CMD",
+        command: "volume",
+        value: playbackVolume
+      });
+    } catch (err) {
+      /* 新建后台页后推送音量失败时，下次 play/volume 命令会再带上。 */
+    }
   } catch (err) {
     /* 弹窗打开时自己也会轮询。 */
   }

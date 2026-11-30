@@ -19,9 +19,7 @@ function applyVolume(value) {
   return playbackVolume;
 }
 
-chrome.storage.local.get("volume").then((data) => {
-  if (data && typeof data.volume === "number") applyVolume(data.volume);
-}).catch(() => {});
+/* offscreen 文档通常没有 chrome.storage；音量只由 background 的 OFFSCREEN_CMD 传入。 */
 
 function snapshot() {
   const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
