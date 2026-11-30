@@ -1,9 +1,15 @@
 {
   "manifest_version": 3,
   "name": "QQ音乐网页增强助手",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "在任意标签页控制 QQ 音乐网页版，搜索歌曲并播放，扫码登录后也可以选择歌单。",
-  "permissions": ["storage", "tabs", "commands", "cookies", "offscreen"],
+  "permissions": [
+    "storage",
+    "tabs",
+    "commands",
+    "cookies",
+    "offscreen"
+  ],
   "host_permissions": [
     "https://y.qq.com/*",
     "https://*.y.qq.com/*",
@@ -35,8 +41,13 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://y.qq.com/*"],
-      "js": ["selectors.js", "content.js"],
+      "matches": [
+        "https://y.qq.com/*"
+      ],
+      "js": [
+        "selectors.js",
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
