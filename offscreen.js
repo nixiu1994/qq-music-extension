@@ -1,6 +1,25 @@
 /* 不显示的后台页：弹窗关闭后继续播歌，扫码时也继续查询结果。 */
 const audio = new Audio();
 let activeToken = 0;
+let playbackVolume = 1;
+
+function clampVolume(value) {
+  const next = Number(value);
+  if (!Number.isFinite(next)) return playbackVolume;
+  return Math.max(0, Math.min(1, next));
+}
+
+function applyVolume(value) {
+  playbackVolume = clampVolume(value);
+  try {
+    audio.volume = playbackVolume;
+  } catch (err) {
+    /* 个别环境下写 volume 失败时忽略。 */
+  }
+  return playbackVolume;
+}
+
+/* offscreen 文档通常没有 chrome.storage；音量只由 background 的 OFFSCREEN_CMD 传入。 */
 
 function snapshot() {
   const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
@@ -10,7 +29,8 @@ function snapshot() {
     currentTime: audio.currentTime || 0,
     duration,
     paused: audio.paused,
-    ended: audio.ended
+    ended: audio.ended,
+    volume: playbackVolume
   };
 }
 
@@ -36,11 +56,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.command === "play") {
     activeToken = message.token || 0;
     audio.loop = Boolean(message.loop);
+    if (typeof message.volume === "number") applyVolume(message.volume);
+    else applyVolume(playbackVolume);
     audio.src = message.url || "";
     audio.play().then(() => sendResponse({ ok: true })).catch((err) => {
       sendResponse({ ok: false, message: err && err.message ? err.message : "播放没有开始。" });
     });
     return true;
+  }
+  if (message.command === "volume") {
+    sendResponse({ ok: true, volume: applyVolume(message.value) });
+    return;
   }
   if (message.command === "pause") {
     audio.pause();

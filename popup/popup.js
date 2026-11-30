@@ -23,6 +23,8 @@ let favoriteBusy = false;
 const favoritedKeys = new Set();
 const unfavoritedKeys = new Set();
 let lastFavoriteTrackKey = "";
+let playbackVolume = 1;
+let volumeDragging = false;
 
 const HEART_OUTLINE =
   '<svg class="icon-heart-outline" viewBox="0 0 24 24" aria-hidden="true">' +
@@ -232,6 +234,39 @@ function applyMode(mode) {
   button.setAttribute("aria-label", labels[next]);
 }
 
+function clampVolume(value) {
+  const next = Number(value);
+  if (!Number.isFinite(next)) return 1;
+  return Math.max(0, Math.min(1, next));
+}
+
+function paintVolume(value) {
+  playbackVolume = clampVolume(value);
+  const percent = Math.round(playbackVolume * 100);
+  const slider = document.getElementById("volume");
+  const label = document.getElementById("volume-value");
+  if (slider && !volumeDragging) slider.value = String(percent);
+  if (slider) {
+    slider.setAttribute("aria-valuenow", String(percent));
+    slider.setAttribute("aria-valuetext", percent + "%");
+  }
+  if (label) label.textContent = percent + "%";
+}
+
+async function commitVolume(value) {
+  const next = clampVolume(value);
+  paintVolume(next);
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "SET_VOLUME",
+      volume: next
+    });
+    if (response && typeof response.volume === "number") paintVolume(response.volume);
+  } catch (err) {
+    showStatus("音量没有保存成功。");
+  }
+}
+
 function showEmpty(text, showPlayerButton) {
   emptyEl.hidden = false;
   playerEl.hidden = true;
@@ -246,6 +281,11 @@ async function refresh() {
   } catch (err) {
     showEmpty("暂时连不上扩展后台。", false);
     return;
+  }
+
+  if (response && typeof response.volume === "number") paintVolume(response.volume);
+  else if (response && response.state && typeof response.state.volume === "number") {
+    paintVolume(response.state.volume);
   }
 
   targetTabId = response && response.tab ? response.tab.id : null;
@@ -837,6 +877,28 @@ document.getElementById("mode").addEventListener("click", () => sendCommand("cyc
 document.getElementById("favorite").addEventListener("click", () => favoriteSong(currentSong));
 document.getElementById("search-form").addEventListener("submit", runSearch);
 document.getElementById("search-clear").addEventListener("click", clearSearch);
+
+const volumeEl = document.getElementById("volume");
+volumeEl.addEventListener("pointerdown", () => {
+  volumeDragging = true;
+});
+volumeEl.addEventListener("pointerup", () => {
+  volumeDragging = false;
+});
+volumeEl.addEventListener("pointercancel", () => {
+  volumeDragging = false;
+});
+volumeEl.addEventListener("input", () => {
+  const next = clampVolume(Number(volumeEl.value) / 100);
+  document.getElementById("volume-value").textContent = Math.round(next * 100) + "%";
+  volumeEl.setAttribute("aria-valuenow", String(Math.round(next * 100)));
+  volumeEl.setAttribute("aria-valuetext", Math.round(next * 100) + "%");
+  commitVolume(next);
+});
+volumeEl.addEventListener("change", () => {
+  volumeDragging = false;
+  commitVolume(Number(volumeEl.value) / 100);
+});
 
 coverEl.addEventListener("error", () => {
   coverEl.hidden = true;
