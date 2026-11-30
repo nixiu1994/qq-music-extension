@@ -11,6 +11,39 @@
   let lastSnapshot = "";
   let lastPlaying = false;
   let lastAudioAt = 0;
+  let playbackVolume = 1;
+
+  function clampVolume(value) {
+    const next = Number(value);
+    if (!Number.isFinite(next)) return 1;
+    return Math.max(0, Math.min(1, next));
+  }
+
+  function applyVolumeToAudio(audio, volume) {
+    if (!audio) return;
+    try {
+      audio.volume = clampVolume(volume);
+    } catch (err) {
+      /* 页面音频元素拒绝写入时忽略。 */
+    }
+  }
+
+  function applyVolume(volume) {
+    playbackVolume = clampVolume(volume);
+    const audio = boundAudio || findAudio();
+    applyVolumeToAudio(audio, playbackVolume);
+    qa(sel.audio).forEach((node) => applyVolumeToAudio(node, playbackVolume));
+    return playbackVolume;
+  }
+
+  chrome.storage.local.get("volume").then((data) => {
+    if (data && typeof data.volume === "number") applyVolume(data.volume);
+  }).catch(() => {});
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes.volume) return;
+    if (typeof changes.volume.newValue === "number") applyVolume(changes.volume.newValue);
+  });
 
   function q(selector, root) {
     if (!selector) return null;
@@ -251,13 +284,20 @@
       boundAudio.removeEventListener("pause", onAudioEvent);
       boundAudio.removeEventListener("timeupdate", onAudioEvent);
       boundAudio.removeEventListener("ended", onAudioEvent);
+      boundAudio.removeEventListener("play", onAudioPlayVolume);
     }
     boundAudio = audio;
     if (!audio) return;
+    applyVolumeToAudio(audio, playbackVolume);
     audio.addEventListener("play", onAudioEvent);
     audio.addEventListener("pause", onAudioEvent);
     audio.addEventListener("timeupdate", onAudioEvent);
     audio.addEventListener("ended", onAudioEvent);
+    audio.addEventListener("play", onAudioPlayVolume);
+  }
+
+  function onAudioPlayVolume() {
+    applyVolumeToAudio(boundAudio, playbackVolume);
   }
 
   function bindPlayerObserver() {
@@ -388,8 +428,14 @@
         sendResponse(handleCommand(message.command, message.seconds));
         return;
       }
+      if (message.type === "SET_VOLUME") {
+        sendResponse({ ok: true, volume: applyVolume(message.volume) });
+        return;
+      }
       if (message.type === "GET_STATE") {
-        sendResponse({ ok: true, state: readState() });
+        const state = readState();
+        state.volume = playbackVolume;
+        sendResponse({ ok: true, state });
         return;
       }
       if (message.type === "PLAY_ALL") {
@@ -430,6 +476,7 @@
       boundAudio.removeEventListener("pause", onAudioEvent);
       boundAudio.removeEventListener("timeupdate", onAudioEvent);
       boundAudio.removeEventListener("ended", onAudioEvent);
+      boundAudio.removeEventListener("play", onAudioPlayVolume);
     }
   });
 

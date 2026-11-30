@@ -28,6 +28,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "SET_VOLUME") {
+    setPlaybackVolume(message.volume)
+      .then(sendResponse)
+      .catch(() => sendResponse({ ok: false, volume: playbackVolume }));
+    return true;
+  }
+
   if (message.type === "LOGIN_STATUS") {
     readLogin()
       .then((login) => sendResponse({ ok: true, login: publicLogin(login) }))
@@ -160,6 +167,7 @@ async function forwardCommand(command, seconds) {
 }
 
 async function popupStatus() {
+  await volumeReady;
   await deckReady;
   const local = deckState();
   if (local) {
@@ -170,7 +178,7 @@ async function popupStatus() {
     } catch (err) {
       stored = null;
     }
-    return { ok: true, tab: null, state: local, stored };
+    return { ok: true, tab: null, state: local, stored, volume: playbackVolume };
   }
   const tab = await findQqMusicTab();
   let stored = null;
@@ -180,7 +188,7 @@ async function popupStatus() {
   } catch (err) {
     stored = null;
   }
-  if (!tab) return { ok: true, tab: null, state: null, stored };
+  if (!tab) return { ok: true, tab: null, state: null, stored, volume: playbackVolume };
 
   const summary = {
     id: tab.id,
@@ -193,7 +201,8 @@ async function popupStatus() {
       ok: true,
       tab: summary,
       state: response && response.state ? response.state : null,
-      stored
+      stored,
+      volume: playbackVolume
     };
   } catch (err) {
     return {
@@ -202,6 +211,7 @@ async function popupStatus() {
       tab: summary,
       state: null,
       stored,
+      volume: playbackVolume,
       message: "已打开 QQ 音乐，但页面需要刷新后才能控制。"
     };
   }
@@ -858,22 +868,84 @@ let deck = null;
 let playToken = 0;
 const PLAY_MODES = ["order", "shuffle", "single"];
 let playMode = "order";
+let playbackVolume = 1;
 
 function normalizeMode(mode) {
   return PLAY_MODES.indexOf(mode) === -1 ? "order" : mode;
+}
+
+function clampVolume(value) {
+  const next = Number(value);
+  if (!Number.isFinite(next)) return 1;
+  return Math.max(0, Math.min(1, next));
 }
 
 const modeReady = chrome.storage.local.get("playMode").then((data) => {
   if (data && PLAY_MODES.indexOf(data.playMode) !== -1) playMode = data.playMode;
 }).catch(() => {});
 
-const deckReady = modeReady.then(() => chrome.storage.session.get("deck")).then(async (data) => {
+const volumeReady = chrome.storage.local.get("volume").then((data) => {
+  if (data && typeof data.volume === "number") playbackVolume = clampVolume(data.volume);
+}).catch(() => {});
+
+async function applyVolumeToTabs(volume) {
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({ url: "https://y.qq.com/*" });
+  } catch (err) {
+    return;
+  }
+  await Promise.all(tabs.map(async (tab) => {
+    if (!tab || tab.id == null) return;
+    try {
+      await chrome.tabs.sendMessage(tab.id, { type: "SET_VOLUME", volume });
+    } catch (err) {
+      /* 标签页还没注入脚本时忽略。 */
+    }
+  }));
+}
+
+let volumePersistTimer = 0;
+
+function persistVolume() {
+  if (volumePersistTimer) clearTimeout(volumePersistTimer);
+  volumePersistTimer = setTimeout(() => {
+    volumePersistTimer = 0;
+    chrome.storage.local.set({ volume: playbackVolume }).catch(() => {});
+  }, 120);
+}
+
+async function setPlaybackVolume(value) {
+  await volumeReady;
+  playbackVolume = clampVolume(value);
+  persistVolume();
+  try {
+    if (chrome.offscreen.hasDocument && await chrome.offscreen.hasDocument()) {
+      await chrome.runtime.sendMessage({
+        type: "OFFSCREEN_CMD",
+        command: "volume",
+        value: playbackVolume
+      });
+    }
+  } catch (err) {
+    /* 后台播放页不在时只改偏好，下次播放会带上音量。 */
+  }
+  await applyVolumeToTabs(playbackVolume);
+  return { ok: true, volume: playbackVolume };
+}
+
+const deckReady = Promise.all([modeReady, volumeReady]).then(() => chrome.storage.session.get("deck")).then(async (data) => {
   const saved = data && data.deck;
   if (!saved || !Array.isArray(saved.songs) || !saved.songs.length) return;
   deck = saved;
   playToken = saved.token || 0;
   if (PLAY_MODES.indexOf(saved.mode) !== -1) playMode = saved.mode;
   deck.mode = playMode;
+  try {
+    await chrome.runtime.sendMessage({ type: "OFFSCREEN_CMD", command: "volume", value: playbackVolume });
+  } catch (err) {
+    /* 后台播放页不在时稍后播放再应用音量。 */
+  }
   try {
     const live = await chrome.runtime.sendMessage({ type: "OFFSCREEN_CMD", command: "state" });
     if (live && live.ok && live.token && live.token === deck.token && live.src) {
@@ -947,7 +1019,8 @@ function deckState() {
     currentTime,
     duration,
     progress: duration ? currentTime / duration : 0,
-    mode: normalizeMode(deck.mode || playMode)
+    mode: normalizeMode(deck.mode || playMode),
+    volume: playbackVolume
   };
 }
 
@@ -1512,7 +1585,8 @@ async function playAt(index, options) {
           command: "play",
           url,
           token,
-          loop: normalizeMode(deck.mode || playMode) === "single"
+          loop: normalizeMode(deck.mode || playMode) === "single",
+          volume: playbackVolume
         });
       } catch (err) {
         response = null;
